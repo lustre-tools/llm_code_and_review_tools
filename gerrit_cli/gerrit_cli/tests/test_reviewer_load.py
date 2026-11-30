@@ -427,3 +427,26 @@ def test_order_rules_state_when_unanswered_asks_hold():
     assert f"under {rl.HOLD_UNANSWERED_REVIEWED} Code-Review votes" in text
     assert f"in {rl.LOAD_DAYS} days" in text
     assert f"{rl.SELDOM_COOLDOWN_DAYS} days after each ask" in text
+
+
+def test_a_stale_history_email_is_added_by_the_accounts_own(monkeypatch):
+    """fb-eda7093d591d: reviewer-candidates listed bzzz@whamcloud.com, which
+    resolves to account 119 by username, but find-user and add-reviewer know
+    only the registered address; the candidate carries it as add_as."""
+    class Detailed(LoadClient):
+        def search_accounts(self, name=None, email=None, username=None, limit=10):
+            ids = {a["_account_id"] for a in super().search_accounts(
+                name=name, email=email, username=username, limit=limit)}
+            return [a for a in self.accounts if a["_account_id"] in ids]
+    client = Detailed(
+        [{"_account_id": 119, "name": "Alex Zhuravlev", "username": "bzzz",
+          "email": "azhuravlev@thelustrecollective.com"},
+         {"_account_id": 931, "name": "Timothy Day", "username": "tday",
+          "email": "t@x"}],
+        {})
+    people = [{"name": "Alexey Zhuravlev", "email": "bzzz@whamcloud.com"},
+              {"name": "Timothy Day", "email": "t@x"}]
+    add_gerrit_load(client, people)
+    assert people[0]["account_id"] == 119
+    assert people[0]["add_as"] == "azhuravlev@thelustrecollective.com"
+    assert "add_as" not in people[1]      # listed email is the account's

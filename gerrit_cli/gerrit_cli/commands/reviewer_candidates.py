@@ -322,6 +322,8 @@ def compact_candidate(entry):
     for flag in ("newcomer", "inactive", "maintainer"):
         if entry.get(flag):
             out[flag] = True
+    if entry.get("add_as"):
+        out["add_as"] = entry["add_as"]
     if entry.get("account_id") is None:
         # fb-4354c0d9d048, fb-40c0a2b9cdb5: no Gerrit account found, so
         # load and holds are unknown and balanced may rank them too high.
@@ -412,9 +414,13 @@ def table_row(rank, entry):
         status = "eligible"
     marks = [m for m in ("newcomer", "inactive", "maintainer")
              if entry.get(m)]
+    if "load" in entry and entry.get("account_id") is None:
+        marks.append("no_account")   # fb-40c0a2b9cdb5: load and holds unknown
     if marks:
         status += " " + ",".join(marks)
-    row = (f"{rank} {entry.get('name')} <{entry.get('email') or ''}> "
+    # The address Gerrit knows them by, when the history's is stale.
+    email = entry.get("add_as") or entry.get("email") or ""
+    row = (f"{rank} {entry.get('name')} <{email}> "
            f"{status} {'senior' if entry.get('senior') else '-'} "
            f"{entry.get('reviewed')} {entry.get('last_reviewed') or '-'} "
            f"{entry.get('reviews_12m')}")

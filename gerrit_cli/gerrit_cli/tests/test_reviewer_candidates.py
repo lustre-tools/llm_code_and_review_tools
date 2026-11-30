@@ -14,7 +14,8 @@ import pytest
 
 from gerrit_cli import cli
 from gerrit_cli.commands.reviewer_candidates import (
-    Identities, cmd_reviewer_candidates, git_history, mark_senior,
+    Identities, cmd_reviewer_candidates, compact_candidate, git_history,
+    mark_senior, table_row,
     normalize_name, rank_candidates, review_counts,
 )
 
@@ -301,3 +302,17 @@ def test_compact_votes_say_their_window():
     assert busy["votes_days"] == 30 and "votes_active" not in busy
     assert busy["no_account"] is True
     assert "no_account" not in compact_candidate({"name": "R", "account_id": 5})
+
+
+def test_table_and_compact_show_add_as_and_no_account():
+    """fb-eda7093d591d, fb-40c0a2b9cdb5: the table names a candidate by the
+    address Gerrit knows, and marks one --load found no account for."""
+    stale = {"name": "Alex Zhuravlev", "email": "bzzz@whamcloud.com",
+             "add_as": "azhuravlev@thelustrecollective.com", "account_id": 119,
+             "load": {"waiting": 3, "reviewed": 9}}
+    ghost = {"name": "Di Wang", "email": "diwa@nvidia.com", "account_id": None,
+             "load": None}
+    assert "<azhuravlev@thelustrecollective.com>" in table_row(1, stale)
+    assert "no_account" in table_row(2, ghost)
+    assert "no_account" not in table_row(1, stale)
+    assert compact_candidate(stale)["add_as"] == "azhuravlev@thelustrecollective.com"

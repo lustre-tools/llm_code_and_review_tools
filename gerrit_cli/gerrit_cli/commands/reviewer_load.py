@@ -65,6 +65,27 @@ class AskedError(ValueError):
 def resolve_account(client, candidate):
     """The candidate's Gerrit account id, or None: by each email the
     history has for them, then by an exact name with one match."""
+    account = find_account(client, candidate)
+    return account["_account_id"] if account else None
+
+
+def add_as(account, candidate):
+    """How to name the candidate to Gerrit when the history's email is not
+    the account's: its registered email, else its username (fb-eda7093d591d:
+    bzzz@whamcloud.com resolves to account 119, but add-reviewer and
+    find-user know only azhuravlev@thelustrecollective.com).  None when
+    the listed email is already the account's, or nothing better is known."""
+    email, user = account.get("email"), account.get("username")
+    listed = (candidate.get("email") or "").lower()
+    if email and email.lower() != listed:
+        return email
+    if not email and user:
+        return user
+    return None
+
+
+def find_account(client, candidate):
+    """The candidate's Gerrit account record, or None (see resolve_account)."""
     emails = list(dict.fromkeys(
         [candidate.get("email") or ""]
         + list((candidate.get("aliases") or {}).get("emails") or [])))
@@ -73,14 +94,14 @@ def resolve_account(client, candidate):
             continue
         found = client.search_accounts(email=email, limit=2) or []
         if len(found) == 1 and found[0].get("_account_id"):
-            return found[0]["_account_id"]
+            return found[0]
     name = candidate.get("name") or ""
     if name:
         found = client.search_accounts(name=f'"{name}"', limit=5) or []
         exact = [a for a in found
                  if normalize_name(a.get("name", "")) == normalize_name(name)]
         if len(exact) == 1 and exact[0].get("_account_id"):
-            return exact[0]["_account_id"]
+            return exact[0]
     # Last, by the username an old history email suggests (its local part):
     # an @whamcloud.com address often survives as the Gerrit username though
     # the registered email has moved on (Alex Zhuravlev: bzzz@whamcloud.com ->
@@ -92,7 +113,7 @@ def resolve_account(client, candidate):
             continue
         found = client.search_accounts(username=local, limit=2) or []
         if len(found) == 1 and found[0].get("_account_id"):
-            return found[0]["_account_id"]
+            return found[0]
     return None
 
 
@@ -148,8 +169,11 @@ def add_gerrit_load(client, candidates):
     candidate's load null with load_error, and the rest go on."""
     def one(candidate):
         try:
-            account = resolve_account(client, candidate)
+            record = find_account(client, candidate)
+            account = record["_account_id"] if record else None
             candidate["account_id"] = account
+            if record and (name := add_as(record, candidate)):
+                candidate["add_as"] = name
             candidate["load"] = (account_load(client, account)
                                  if account is not None else None)
             if account is None:
