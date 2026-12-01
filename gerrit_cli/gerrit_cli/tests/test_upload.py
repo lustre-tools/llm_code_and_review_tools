@@ -1180,6 +1180,83 @@ def test_private_and_public_are_exclusive_on_the_command_line():
         parser.parse_args(["upload", "--private", "--public"])
 
 
+def test_wip_marks_a_new_change_work_in_progress(gerrit):
+    fake, bare, work = gerrit
+    head = commit(work, "LU-3 mdt: new work", cid=CID_NEW, committer=BOT)
+
+    data = upload(fake, repo=str(work), project=PROJECT, branch="master",
+                  wip=True, topic="t1")
+
+    assert data["ref"] == "refs/for/master%topic=t1,wip"
+    assert pushed_refs(bare) == {data["ref"]: head}
+    assert data["wip"] is True
+
+
+def test_a_new_change_is_ready_by_default(gerrit):
+    fake, bare, work = gerrit
+    commit(work, "LU-3 mdt: new work", cid=CID_NEW, committer=BOT)
+
+    data = upload(fake, repo=str(work), project=PROJECT, branch="master")
+
+    assert data["wip"] is False
+
+
+def test_a_wip_change_stays_wip_without_a_choice(gerrit):
+    """Gerrit keeps a change's WIP state on a plain push."""
+    fake, bare, work = gerrit
+    fake.changes[51164]["work_in_progress"] = True
+    head = commit(work, "LU-1 llite: fix", cid=CID_A, committer=BOT)
+
+    data = upload(fake, repo=str(work), change="51164")
+
+    assert pushed_refs(bare) == {"refs/for/master": head}
+    assert data["wip"] is True
+    assert data["commits"][-1]["is_wip"] is True
+
+
+def test_ready_marks_a_wip_change_ready(gerrit):
+    fake, bare, work = gerrit
+    fake.changes[51164]["work_in_progress"] = True
+    head = commit(work, "LU-1 llite: fix", cid=CID_A, committer=BOT)
+
+    data = upload(fake, repo=str(work), change="51164", wip=False)
+
+    assert pushed_refs(bare) == {"refs/for/master%ready": head}
+    assert data["wip"] is False
+
+
+def test_ready_on_a_ready_change_adds_nothing(gerrit):
+    fake, bare, work = gerrit
+    head = commit(work, "LU-1 llite: fix", cid=CID_A, committer=BOT)
+
+    upload(fake, repo=str(work), change="51164", wip=False)
+
+    assert pushed_refs(bare) == {"refs/for/master": head}
+
+
+def test_wip_and_private_together(gerrit):
+    fake, bare, work = gerrit
+    head = commit(work, "LU-1 llite: fix", cid=CID_A, committer=BOT)
+
+    data = upload(fake, repo=str(work), change="51164", dry_run=True,
+                  private=True, wip=True)
+
+    assert data["push"]["command"].endswith(
+        f"{head}:refs/for/master%{PRIVATE_OPTIONS},wip")
+    assert data["wip"] is True and data["private"] is True
+    assert pushed_refs(bare) == {}
+
+
+def test_wip_and_ready_are_exclusive_on_the_command_line():
+    from gerrit_cli.cli import build_parser
+    parser = build_parser()
+    assert parser.parse_args(["upload", "--wip"]).wip is True
+    assert parser.parse_args(["upload", "--ready"]).wip is False
+    assert parser.parse_args(["upload"]).wip is None
+    with pytest.raises(SystemExit):
+        parser.parse_args(["upload", "--wip", "--ready"])
+
+
 def test_a_rejected_push_carries_gerrits_message(gerrit):
     fake, bare, work = gerrit
     hook = Path(bare) / "hooks" / "pre-receive"

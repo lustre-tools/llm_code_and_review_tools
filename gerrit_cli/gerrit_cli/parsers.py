@@ -718,6 +718,25 @@ def add_upload_parser(subparsers):
              "builds nor tests the change. Only when asked for. Reviewers "
              "the change already has stay",
     )
+    readiness = parser.add_mutually_exclusive_group()
+    readiness.add_argument(
+        "--wip",
+        dest="wip",
+        action="store_const",
+        const=True,
+        default=None,
+        help="Upload as work in progress: the change shows as WIP and "
+             "Gerrit sends no review mail until it is marked ready. "
+             "Without --wip or --ready a change keeps its state",
+    )
+    readiness.add_argument(
+        "--ready",
+        dest="wip",
+        action="store_const",
+        const=False,
+        help="Mark a work-in-progress change ready for review with this "
+             "upload",
+    )
     parser.add_argument(
         "--max-commits",
         type=int,

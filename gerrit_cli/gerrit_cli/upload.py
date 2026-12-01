@@ -1122,6 +1122,7 @@ def _plan(
                 entry["action"] = "update"
                 entry["change_number"] = number
                 entry["is_private"] = bool(existing.get("is_private"))
+                entry["is_wip"] = bool(existing.get("work_in_progress"))
                 entry["url"] = f"{base}/c/{project}/+/{number}"
         plan.append(entry)
     return plan
@@ -1145,7 +1146,7 @@ def _check_privacy(plan: list[dict[str, Any]], private: bool | None) -> None:
 
 def _push_options(
     topic: str | None, private: bool | None, plan: list[dict[str, Any]],
-    ci_reviewers: bool = True,
+    ci_reviewers: bool = True, wip: bool | None = None,
 ) -> list[str]:
     """The %options of the refs/for push."""
     options = [f"topic={topic}"] if topic else []
@@ -1155,6 +1156,10 @@ def _push_options(
             options += [f"r={r}" for r in PRIVATE_REVIEWERS]
     elif private is False and any(e.get("is_private") for e in plan):
         options.append("remove-private")
+    if wip:
+        options.append("wip")
+    elif wip is False and any(e.get("is_wip") for e in plan):
+        options.append("ready")
     return options
 
 
@@ -1695,6 +1700,7 @@ def upload(
     base: str | None = None,
     private: bool | None = None,
     ci_reviewers: bool = True,
+    wip: bool | None = None,
     author_edit: bool = True,
     max_commits: int | None = None,
 ) -> dict[str, Any]:
@@ -1718,6 +1724,10 @@ def upload(
     ``ci_reviewers`` is False, so CI neither builds nor tests them);
     False makes private ones public.  Left at None, updating a private
     change is refused.
+
+    ``wip`` True marks the changes work in progress; False marks the
+    ones that are work in progress ready for review.  Left at None, a
+    change keeps the state it has, and a new one is ready.
 
     Raises:
         UploadError: on every refusal and failure.  Nothing has been
@@ -1861,7 +1871,7 @@ def upload(
         ]
 
         ref = f"refs/for/{branch}"
-        options = _push_options(topic, private, plan, ci_reviewers)
+        options = _push_options(topic, private, plan, ci_reviewers, wip)
         if options:
             ref += "%" + ",".join(options)
 
@@ -1881,6 +1891,8 @@ def upload(
             "private": bool(private),
             "reviewers_added": (list(PRIVATE_REVIEWERS)
                                 if private and ci_reviewers else []),
+            "wip": (bool(head_entry.get("is_wip")) if wip is None
+                    else wip),
             "account": account.username,
             "sha": head.sha,
             "change_number": head_entry.get("change_number"),

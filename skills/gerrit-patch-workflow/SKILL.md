@@ -1,6 +1,6 @@
 ---
 name: gerrit-patch-workflow
-description: This skill should be used for work on Gerrit changes with the gerrit/gc CLI - "what comments are on this patch", "reply to the review feedback", "address the reviewer comments", "mark that thread done", "shepherd this patch series", "what is the status of my patches", "post a review on this change", "add a reviewer", "check the CI status of my patches", "upload the new patchset", "push this commit to Gerrit", "push this as a private patch", "upload a private change", "rebase and repush the series", "is there already a patch for this", "find the follow-up to this change", "does this conflict with", "deconflict this patch", "will this land cleanly", "can we avoid the rebase". Covers comment triage, staged replies, uploading patchsets, multi-patch series sessions, finding related changes, deconflicting against other open changes, and Lustre commit-message rules.
+description: This skill should be used for work on Gerrit changes with the gerrit/gc CLI - "what comments are on this patch", "reply to the review feedback", "address the reviewer comments", "mark that thread done", "shepherd this patch series", "what is the status of my patches", "post a review on this change", "add a reviewer", "check the CI status of my patches", "upload the new patchset", "push this commit to Gerrit", "push this as a private patch", "upload a private change", "upload this as WIP", "mark the change ready for review", "rebase and repush the series", "is there already a patch for this", "find the follow-up to this change", "does this conflict with", "deconflict this patch", "will this land cleanly", "can we avoid the rebase". Covers comment triage, staged replies, uploading patchsets, multi-patch series sessions, finding related changes, deconflicting against other open changes, and Lustre commit-message rules.
 version: 0.1.0
 ---
 
@@ -475,6 +475,25 @@ gc upload ... --private --no-ci-reviewers   # private, no Jenkins/Maloo
   --public`. A message-only amend keeps the votes and does not rerun CI.
 - Never put `%private` on a push by hand; `gc upload --private` is the
   only way a private change is made.
+
+### Work-in-progress changes
+
+```bash
+gc upload --project fs/lustre-release --branch master --wip   # new WIP change
+gc upload 70236 --wip         # next patchset, and mark it WIP
+gc upload 70236 --ready       # next patchset, and mark it ready
+```
+
+- `--wip` pushes with `%wip`. Gerrit shows the change as WIP and sends
+  no review mail. Use it when the user asks for WIP, or when the user
+  wants the change on Gerrit before it is ready for review.
+- A WIP change stays WIP when you upload without `--ready`. Use
+  `--ready` only when the user says the change is ready for review.
+- WIP is not private. Everyone can see a WIP change. Use `--private`
+  only when the user asks for a private change. You can give
+  `--private` and `--wip` together.
+- The result field `wip` is the state that the upload expects for the
+  HEAD change. To confirm the state, read the change with `gc info`.
 
 ## Before pushing
 

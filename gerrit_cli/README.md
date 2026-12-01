@@ -143,6 +143,7 @@ gc [--user SET] upload [CHANGE] [--series] [--branch B] [--base BRANCH]
                        [--project P] [--topic T] [--repo PATH] [--no-amend]
                        [--no-author-edit]
                        [--private [--no-ci-reviewers] | --public]
+                       [--wip | --ready]
                        [--dry-run]
 
 # An automated run uploading the next patchset of change 12345 as the bot:
@@ -182,6 +183,12 @@ gc --user patrickbot upload 12345 --repo /path/to/checkout
   A new patchset for a change that is
   already private is refused as `PRIVATE_CHANGE` unless `--private`
   keeps it private or `--public` makes it public.
+- **Work in progress.** `--wip` pushes with `%wip`. Gerrit then shows
+  the change as work in progress and sends no review mail. `--ready`
+  pushes with `%ready` when a change is WIP, and marks it ready for
+  review. Without either option, a change keeps its state. The result
+  field `wip` is the state that the upload expects for the HEAD change.
+  It does not read the state back from Gerrit.
 - **`--base BRANCH`.** Rebased onto `master-next` at a reviewer's
   request: `--base master-next` leaves that branch's commits out of the
   range, and the change still targets master.

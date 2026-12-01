@@ -92,7 +92,7 @@ _gerrit_completions() {
         staged:show) opts="--envelope --help --pretty --user -U -h -p" ;;
         status) opts="--envelope --help --user -U -h" ;;
         test-numbers) opts="--branch --days --envelope --except-branches --family --help --human --pretty --suggest --user -U -h -p" ;;
-        upload) opts="--base --branch --dry-run --envelope --expect-patchset --help --max-commits --no-amend --no-author-edit --no-ci-reviewers --private --project --public --repo --series --topic --user -C -U -b -h -n -t" ;;
+        upload) opts="--base --branch --dry-run --envelope --expect-patchset --help --max-commits --no-amend --no-author-edit --no-ci-reviewers --private --project --public --ready --repo --series --topic --user --wip -C -U -b -h -n -t" ;;
         watch) opts="--envelope --help --user -U -h" ;;
         work-on-patch) opts="--envelope --help --user -U -h" ;;
     esac
