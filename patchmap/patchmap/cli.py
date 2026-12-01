@@ -10,8 +10,8 @@ takes a lock so concurrent sessions do not clobber each other.
                --state "local, unpushed"
   patchmap set --patch 71234 --state "PS2 in CI"   # row found by patch...
   patchmap set --dir ~/src/x.wt/LU-123-foo --patch 71234   # ...or by dir
-  patchmap show [--mine | --session ID | --stale] [--json]
-  patchmap get KEY          # KEY: patch number, dir, or branch
+  patchmap show [--mine | --session ID | --stale] [--json] [--local]
+  patchmap get KEY [--local]   # KEY: patch number, dir, or branch
   patchmap rm KEY
   patchmap title            # this session's name, as show prints it
 
@@ -27,11 +27,20 @@ ticket prefix a URL template, which show prints:
   [tickets]
   "LU-" = "https://jira.whamcloud.com/browse/{id}"
 
-One host keeps the map.  A session there working on another host's
-worktree passes --host.  Opt-in, for a host trusted to log in to the map's
-host: set PATCHMAP_REMOTE to the map's host, and patchmap fills in this
-host's name and this session's id and title itself and runs the command
-there over ssh.
+Each host keeps its own map, written only by sessions on that host.  A
+host that lists others under [remotes] reads their maps over ssh, read
+only, so show and get there cover every host; a host that cannot reach
+one warns and shows the rest:
+
+  [remotes]
+  sookie = "sookie"            # name = ssh destination, or a table:
+  # sookie = { ssh = "sookie.example.com", map = "~/.claude/patchmap.yaml" }
+
+set and rm refuse a row another host's map holds.  --on HOST runs the
+command on HOST over ssh, for a host allowed to log in there.  A session
+working on another host's worktree may still record it here with --host.
+PATCHMAP_REMOTE=HOST is the old opt-in other way round: every command runs
+on HOST, the map's host, as if from this one.
 """
 
 import argparse
@@ -282,6 +291,122 @@ def ticket_url(ticket, conf):
     return _fill(conf["tickets"][max(prefixes, key=len)], id=ticket)
 
 
+# ---- other hosts' maps ----
+#
+# Each host keeps its own map, written only by sessions on that host.  A
+# host whose config lists [remotes] reads their maps over ssh, read only,
+# and shows them with its own:
+#
+#   [remotes]
+#   sookie = "sookie"                  # host name = ssh destination
+#   build = { ssh = "build.example.com", map = "~/.claude/patchmap.yaml" }
+#
+# Nothing is ever written to a remote map from here, except by running
+# patchmap there with --on, which needs this host to log in to that one.
+
+DEFAULT_MAP = "~/.claude/patchmap.yaml"
+
+
+def remote_timeout():
+    try:
+        return max(1, int(os.environ.get("PATCHMAP_REMOTE_TIMEOUT", "5")))
+    except ValueError:
+        return 5
+
+
+def remotes(conf):
+    """{name: {"ssh": destination, "map": path}} from [remotes], less this host."""
+    out = {}
+    for name, spec in (conf.get("remotes") or {}).items():
+        if name in (short_host(), socket.gethostname()):
+            continue
+        if isinstance(spec, str):
+            spec = {"ssh": spec}
+        if not isinstance(spec, dict):
+            print(f"patchmap: ignoring [remotes] {name}: not a string or table", file=sys.stderr)
+            continue
+        out[name] = {"ssh": str(spec.get("ssh", name)), "map": str(spec.get("map", DEFAULT_MAP))}
+    return out
+
+
+def ssh_argv(dest, command):
+    """ssh that never prompts and gives up quickly on a host that is down."""
+    ssh = shlex.split(os.environ.get("PATCHMAP_SSH", "ssh"))
+    return [*ssh, "-o", "BatchMode=yes", "-o", f"ConnectTimeout={remote_timeout()}", dest, command]
+
+
+def remote_path(path):
+    """A path for the far side's shell, with ~ left for it to expand."""
+    if path == "~" or path.startswith("~/"):
+        return "~" + (shlex.quote(path[1:]) if path != "~" else "")
+    return shlex.quote(path)
+
+
+def load_remote(name, spec):
+    """A remote host's rows, each marked with the map it came from, or None
+    (with a warning) when it cannot be read."""
+    path = remote_path(spec["map"])
+    argv = ssh_argv(spec["ssh"], f"if [ -e {path} ]; then cat -- {path}; fi")
+    try:
+        out = subprocess.run(argv, capture_output=True, text=True, timeout=remote_timeout() * 3)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        print(f"patchmap: {name}'s map not read: {e}", file=sys.stderr)
+        return None
+    if out.returncode != 0:
+        err = out.stderr.strip().splitlines()
+        print(f"patchmap: {name}'s map not read: {err[-1] if err else f'ssh exit {out.returncode}'}", file=sys.stderr)
+        return None
+    rows = []
+    for n, line in enumerate(out.stdout.splitlines(), 1):
+        if line.strip() and not line.lstrip().startswith("#"):
+            try:
+                row = parse_row(line)
+            except (ValueError, json.JSONDecodeError) as e:
+                print(f"patchmap: {name}:{spec['map']}:{n}: skipped: {e}", file=sys.stderr)
+                continue
+            if "lu" in row:
+                row.setdefault("ticket", row.pop("lu"))
+            row.setdefault("host", name)
+            row["map"] = name
+            rows.append(row)
+    return rows
+
+
+def same_patch(a, b):
+    """Rows for one patch: the same change number, or the same worktree."""
+    if a.get("patch") not in (None, "new") and a.get("patch") == b.get("patch"):
+        return True
+    return bool(a.get("dir")) and a.get("dir") == b.get("dir") and a.get("host") == b.get("host")
+
+
+def load_all(conf, local_only=False):
+    """This host's rows, then each remote's.  A remote's map is the word on
+    its own host's rows: a row this map holds for that host (from before the
+    maps were split, or `set --host`) gives way to the remote's row for the
+    same patch."""
+    rows = load()
+    if local_only:
+        return rows
+    for name, spec in remotes(conf).items():
+        theirs = load_remote(name, spec)
+        if theirs is None:
+            continue
+        rows = [r for r in rows if not (r.get("host") == name and any(same_patch(r, t) for t in theirs))]
+        rows += theirs
+    return rows
+
+
+def remote_row(conf, keys):
+    """(host, row) of the first remote map with a row matching one of keys,
+    or (None, None)."""
+    keys = [k for k in keys if k is not None]
+    for name, spec in remotes(conf).items() if keys else ():
+        row = find(load_remote(name, spec) or [], *keys)
+        if row:
+            return name, row
+    return None, None
+
+
 # ---- session names ----
 #
 # A session's name comes from, in order:
@@ -414,10 +539,13 @@ def owns(row, sid, app):
 
 
 def cmd_set(args):
+    dir_ = tilde(args.dir) if args.dir else None
+    keys = (args.patch, dir_, args.branch)
+    if find(load(), *keys) is None:
+        refuse_remote_row(keys, f"patchmap --on {{host}} set {' '.join(shlex.quote(a) for a in args.argv)}")
     with Locked():
         rows = load()
-        dir_ = tilde(args.dir) if args.dir else None
-        row = find(rows, args.patch, dir_, args.branch)
+        row = find(rows, *keys)
         if row is None:
             if not (args.dir or (args.patch and args.patch != "new")):
                 sys.exit("patchmap: a new row needs --dir or --patch NNNNN")
@@ -469,6 +597,16 @@ def cmd_set(args):
         print(dump_row(row), end="")
 
 
+def refuse_remote_row(keys, how):
+    """Exit when the row is another host's: that host's sessions write it."""
+    host, row = remote_row(load_config(), keys)
+    if host:
+        sys.exit(
+            f"patchmap: {label(row)} is in {host}'s map, which only sessions on {host} write; "
+            f"update it from one of them, or run: {how.format(host=host)}"
+        )
+
+
 def updated_by_label(row, names):
     who = row.get("updated_by")
     if not who or "@" in who:
@@ -482,7 +620,8 @@ def stale(row):
 
 
 def cmd_show(args):
-    rows = load()
+    conf = load_config()
+    rows = load_all(conf, args.local)
     names = SessionNames()
     if args.mine:
         args.session = os.environ.get("CLAUDE_CODE_SESSION_ID")
@@ -493,7 +632,6 @@ def cmd_show(args):
         rows = [r for r in rows if str(r.get("session", "")).startswith(args.session) or key in names.label(r).lower()]
     if args.stale:
         rows = [r for r in rows if stale(r)]
-    conf = load_config()
     if args.json:
         for r in rows:
             r["url"] = patch_url(r.get("patch"), conf)
@@ -513,7 +651,8 @@ def cmd_show(args):
             f"{label(r)}  [{names.label(r)}]\n"
             f"    {r.get('state', '?')}{flag}\n"
             f"    {r.get('host', '?')}:{r.get('dir') or '-'}"
-            f"  branch {r.get('branch') or '-'}"
+            + (f"  ({r['map']}'s map)" if r.get("map") and r["map"] != r.get("host") else "")
+            + f"  branch {r.get('branch') or '-'}"
             f"  updated {r.get('updated', '?')}"
             + (f" by {updated_by_label(r, names)}" if r.get("updated_by") else "")
             + (f"\n    {links}" if links else "")
@@ -548,7 +687,7 @@ def page(text, no_pager=False):
 
 
 def cmd_get(args):
-    for r in load():
+    for r in load_all(load_config(), args.local):
         if matches(r, args.key):
             print(dump_row(r), end="")
 
@@ -560,6 +699,7 @@ def cmd_rm(args):
             sys.exit("patchmap: 'new' matches every unpushed row; remove one by --dir, branch or patch number")
         gone = [r for r in rows if matches(r, args.key)]
         if not gone:
+            refuse_remote_row((args.key,), f"patchmap --on {{host}} rm {shlex.quote(args.key)}")
             sys.exit(f"patchmap: no row matches {args.key}")
         if len(gone) > 1 and not args.all:
             sys.exit(
@@ -580,16 +720,18 @@ def cmd_title(args):
     print(title or sid)
 
 
-def remote_argv(remote, argv, args):
+def remote_argv(remote, argv, args, worktree_here=True):
     """The ssh command that runs a set, show, get or rm on the map's host.
 
-    A set gets this host and this session filled in first: the far side
-    has neither this session's environment nor its transcript.  A
-    relative --dir is made absolute here, where it means something.
+    A set gets this session filled in first: the far side has neither this
+    session's environment nor its transcript.  Under PATCHMAP_REMOTE the
+    worktree is on this host, so this host's name goes too, and a relative
+    --dir is made absolute here, where it means something.  Under --on the
+    worktree is on the far host, so neither is.
     """
     argv = list(argv)
     if args.cmd == "set":
-        if args.dir:
+        if args.dir and worktree_here:
             i = argv.index("--dir") if "--dir" in argv else None
             if i is not None:
                 argv[i + 1] = tilde(args.dir)
@@ -606,24 +748,25 @@ def remote_argv(remote, argv, args):
             "CLAUDE_CODE_SESSION_ID": sid,
             "CLAUDE_CODE_HOST_SESSION_ID": app,
             "PATCHMAP_SESSION_TITLE": title,
-            "PATCHMAP_HOST": short_host(),
+            "PATCHMAP_HOST": short_host() if worktree_here else None,
         }
         env = [f"{k}={v}" for k, v in ident.items() if v]
         cmd = os.environ.get("PATCHMAP_REMOTE_CMD", "patchmap")
-        return ["ssh", "-o", "BatchMode=yes", remote, shlex.join(["env", *env, *shlex.split(cmd), *argv])]
+        return ssh_argv(remote, shlex.join(["env", *env, *shlex.split(cmd), *argv]))
     elif args.cmd == "show" and args.mine:
         sid = os.environ.get("CLAUDE_CODE_SESSION_ID")
         if not sid:
             sys.exit("patchmap: --mine needs $CLAUDE_CODE_SESSION_ID")
         argv = [a for a in argv if a != "--mine"] + ["--session", sid]
     cmd = os.environ.get("PATCHMAP_REMOTE_CMD", "patchmap")
-    return ["ssh", "-o", "BatchMode=yes", remote, shlex.join([*shlex.split(cmd), *argv])]
+    return ssh_argv(remote, shlex.join([*shlex.split(cmd), *argv]))
 
 
 def build_parser():
     p = argparse.ArgumentParser(
         prog="patchmap", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
+    p.add_argument("--on", metavar="HOST", help="run the command on HOST (a [remotes] name, or an ssh destination)")
     sub = p.add_subparsers(dest="cmd", required=True)
     s = sub.add_parser("set", help="add or update a row (found by patch, dir or branch)")
     s.add_argument("--patch", help="change number, TRACKER:N, PR (owner/repo#N), or new")
@@ -638,10 +781,12 @@ def build_parser():
     s.add_argument("--session", help="only rows of a session (id prefix or title text)")
     s.add_argument("--stale", action="store_true", help="only rows whose worktree on this host is gone")
     s.add_argument("--json", action="store_true", help="the rows as a JSON list, with their labels")
+    s.add_argument("--local", action="store_true", help="only this host's map, not [remotes]")
     s.add_argument("--no-pager", action="store_true", help="never page, even on a terminal")
     s.set_defaults(func=cmd_show)
     s = sub.add_parser("get", help="print matching rows as YAML")
     s.add_argument("key")
+    s.add_argument("--local", action="store_true", help="only this host's map, not [remotes]")
     s.set_defaults(func=cmd_get)
     s = sub.add_parser("rm", help="remove a row by patch, dir or branch")
     s.add_argument("key")
@@ -655,9 +800,14 @@ def build_parser():
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     args = build_parser().parse_args(argv)
+    # the subcommand's own words, without --on
+    args.argv = argv[argv.index(args.cmd) + 1 :] if args.cmd in argv else []
+    if args.on and args.cmd != "title" and args.on not in (short_host(), socket.gethostname()):
+        dest = remotes(load_config()).get(args.on, {"ssh": args.on})["ssh"]
+        sys.exit(subprocess.run(remote_argv(dest, [args.cmd, *args.argv], args, worktree_here=False)).returncode)
     remote = os.environ.get("PATCHMAP_REMOTE")
     if remote and args.cmd != "title" and remote not in (short_host(), socket.gethostname()):
-        sys.exit(subprocess.run(remote_argv(remote, argv, args)).returncode)
+        sys.exit(subprocess.run(remote_argv(remote, [args.cmd, *args.argv], args)).returncode)
     migrate()
     args.func(args)
 

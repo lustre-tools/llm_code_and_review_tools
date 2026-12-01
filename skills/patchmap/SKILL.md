@@ -115,20 +115,39 @@ session shows its new name.  It looks in this order:
 
 ## Patches on another host
 
-The map lives on one host.  The usual way to track a patch elsewhere is
-from a session on the map's host that works on the other host over ssh:
-it records the row with `--host <that host>` and the path there as
-`--dir`.
+Each host keeps its own map, and only sessions on that host write it: a
+session records its patches with plain `patchmap set` wherever it runs,
+and never logs in to another host to do so.
 
-`PATCHMAP_REMOTE=<map host>` is the other way round, and off unless set:
-a session on another host runs patchmap there, which fills in that host,
-the session and its name, and the absolute worktree path and branch, and
-runs the command on the map host over ssh.  It needs that host to be able
-to log in to the map's host, with `patchmap` on the PATH an ssh command
-gets (`PATCHMAP_REMOTE_CMD` names another).  Do not set it up where the
-map's host is the more trusted of the two, such as a personal machine
-driving a shared build or test host that others have root on: ask the
-person first, and use `--host` from the map's host instead.
+A host whose `~/.config/patchmap.toml` lists the others reads their maps
+over ssh, read only, and `show` and `get` there cover every host:
+
+```toml
+[remotes]
+sookie = "sookie"     # host name = ssh destination
+# sookie = { ssh = "sookie.example.com", map = "~/.claude/patchmap.yaml" }
+```
+
+Configure it on the trusted host only, the one allowed to log in to the
+others; ssh gets `BatchMode` and a short `ConnectTimeout`
+(`PATCHMAP_REMOTE_TIMEOUT`, 5 s), and a host it cannot reach is named in
+a warning while the rest still show.  A remote's own row for a patch
+wins over a copy this map holds for that host.  `--local` reads only this
+host's map.  Rows from a remote show the name `set` stored for their
+session, since its transcript is on that host.
+
+`set` and `rm` refuse a row a remote's map holds, and say how to change
+it: from a session on that host, or with `patchmap --on <host> set ...`,
+which runs the command there over ssh and records this session as
+`updated_by`.  A session that works on another host's worktree over ssh
+may still record the row in its own map with `--host <that host>` and the
+path there as `--dir`.
+
+`PATCHMAP_REMOTE=<map host>` is the old, single-map way, off unless set:
+every command runs on the map's host over ssh.  It needs this host to log
+in to the map's host.  Do not set it up where the map's host is the more
+trusted of the two, such as a personal machine and a shared build or test
+host that others have root on; use `[remotes]` on the trusted host instead.
 
 `--stale` and the `[dir gone]` flag only check worktrees on the host
-`show` runs on.
+`show` runs on; run `patchmap --on <host> show --stale` for another's.
