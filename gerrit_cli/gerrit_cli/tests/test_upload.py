@@ -1781,13 +1781,25 @@ def test_the_persons_commit_is_uploaded(gerrit, monkeypatch):
 
 
 def test_another_authors_commit_keeps_its_author(gerrit, monkeypatch):
-    """With the bot's sign-off added where it had none of its own."""
+    fake, bare, work = gerrit
+    monkeypatch.setenv("GERRIT_UPLOAD_AUTHOR", PERSON)
+    commit(work, "LU-1 llite: theirs", cid=CID_A, committer=BOT, author=OWNER,
+           signoff=OWNER)
+    upload(fake, repo=str(work), change="51164")
+    assert pushed_refs(bare)
+
+
+def test_the_bots_signoff_on_another_authors_commit_is_refused(gerrit, monkeypatch):
+    """66826: the owner's sign-off named another address, so the bot signed
+    off itself.  A bot cannot sign the DCO: refuse it."""
     fake, bare, work = gerrit
     monkeypatch.setenv("GERRIT_UPLOAD_AUTHOR", PERSON)
     commit(work, "LU-1 llite: theirs", cid=CID_A, committer=BOT, author=OWNER,
            signoff=BOT)
-    upload(fake, repo=str(work), change="51164")
-    assert pushed_refs(bare)
+    with pytest.raises(UploadError) as err:
+        upload(fake, repo=str(work), change="51164", dry_run=True)
+    assert err.value.code == ErrorCode.WRONG_AUTHOR
+    assert pushed_refs(bare) == {}
 
 
 def test_without_the_setting_nothing_is_asked(gerrit, monkeypatch):

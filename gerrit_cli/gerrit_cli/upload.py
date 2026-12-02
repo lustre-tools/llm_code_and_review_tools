@@ -1189,7 +1189,9 @@ def _check_signoffs(
             f"signoffs: {', '.join(c.signoffs) or 'none'}]"
             for c in bad
         )
-        + ". Add a Signed-off-by for one of them. Nothing was rewritten "
+        + ". Add a Signed-off-by for one of them, made by that person; "
+        "never add one of the uploading account's own when it is a bot "
+        f"({AUTHOR_VAR} set), which is refused. Nothing was rewritten "
         "or pushed.",
         exit_code=ExitCode.INVALID_INPUT,
     )
@@ -1220,9 +1222,9 @@ def _check_authorship(new: list[Commit], account: Account) -> None:
     """Refuse a commit the uploading account wrote as itself.
 
     With AUTHOR_VAR set, a commit authored by the account, or by the named
-    person without that person's Signed-off-by, or with the account's own
-    Signed-off-by beside theirs, is not uploaded.  Someone else's commit
-    keeps its author.
+    person without that person's Signed-off-by, or carrying the account's
+    own Signed-off-by on anyone's commit, is not uploaded: a bot cannot
+    sign the DCO.  Someone else's commit keeps its author.
     """
     person_id = _named_author()
     if person_id is None:
@@ -1237,8 +1239,8 @@ def _check_authorship(new: list[Commit], account: Account) -> None:
             for m in (re.search(r"<([^>]*)>", s) for s in c.signoffs) if m
         }
         author = c.author_email.lower()
-        if author in own or (
-            author == person and (person not in signed or signed & own)
+        if author in own or signed & own or (
+            author == person and person not in signed
         ):
             bad.append(c)
     if not bad:
@@ -1253,10 +1255,13 @@ def _check_authorship(new: list[Commit], account: Account) -> None:
             f"signoffs: {', '.join(c.signoffs) or 'none'}]"
             for c in bad
         )
-        + f'. Amend each with `git commit --amend --author="{named}"`, '
-        f"replace its Signed-off-by lines of '{account.username}' with "
-        f"`Signed-off-by: {named}`, and upload again. Nothing was "
-        "rewritten or pushed.",
+        + f'. For the bot\'s own work, amend each with `git commit --amend '
+        f'--author="{named}"`, replace its Signed-off-by lines of '
+        f"'{account.username}' with `Signed-off-by: {named}`, and upload "
+        "again. On someone else's commit, only delete the Signed-off-by of "
+        f"'{account.username}'; if no sign-off then names its author, do "
+        "not upload it: say so to the change. Nothing was rewritten or "
+        "pushed.",
         exit_code=ExitCode.INVALID_INPUT,
     )
 
