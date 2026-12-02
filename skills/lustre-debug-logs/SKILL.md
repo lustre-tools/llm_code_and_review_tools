@@ -90,6 +90,16 @@ logging usefully. Around a specific test:
 Use the save/restore pairs rather than setting masks by hand in a test:
 a test that leaves the mask changed corrupts every test after it.
 
+Test framework setup sets the mask from `PTLDEBUG` (and `SUBSYSTEM`) on
+every node, so a mask set with `lctl` before running a suite is lost
+when the suite starts. Put the mask in the environment of the run
+instead, e.g. `PTLDEBUG="vfstrace rpctrace dlmtrace info" ./sanity-sec.sh`.
+
+`lctl debug_daemon start FILE MB` streams the buffer to a binary file;
+`lctl debug_file FILE OUT` converts it to text. The conversion holds a
+lot in memory: a 200 MB file was OOM killed in a 3 GB test VM. Cap the
+file (`MB` of 50 or so) or convert it on a node with more memory.
+
 ## Reading a dk log
 
 Each line is colon-separated:
