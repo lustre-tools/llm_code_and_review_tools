@@ -213,6 +213,11 @@ the change. Updating a
 change that is already private is refused (PRIVATE_CHANGE) unless
 --private keeps it private or --public makes it public.
 
+--wip uploads the changes as work in progress (WIP). Gerrit shows them
+as WIP and sends no review mail. --ready marks a WIP change ready for review.
+Without either option, a change keeps the state it has. The result
+field wip is the state that the upload expects for the HEAD change.
+
 Two commits between the branch and HEAD with one Change-Id are refused
 (DUPLICATE_CHANGE_ID): Gerrit would reject the push as "same Change-Id
 in multiple changes". It usually means a commit was made on top of an

@@ -28,6 +28,7 @@ def cmd_upload(args):
             expect_patchset=args.expect_patchset,
             base=args.base,
             private=getattr(args, "private", None),
+            wip=getattr(args, "wip", None),
             ci_reviewers=not getattr(args, "no_ci_reviewers", False),
             author_edit=not getattr(args, "no_author_edit", False),
             max_commits=getattr(args, "max_commits", None),
