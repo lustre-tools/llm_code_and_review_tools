@@ -18,7 +18,13 @@ def isolated(tmp_path, monkeypatch):
     monkeypatch.setenv("PATCHMAP_CONFIG", str(tmp_path / "patchmap.toml"))
     monkeypatch.setattr(cli, "SESSIONS_GLOB", str(tmp_path / "app" / "*.json"))
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude"))
-    for var in ("CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_HOST_SESSION_ID", "PATCHMAP_REMOTE"):
+    for var in (
+        "CLAUDE_CODE_SESSION_ID",
+        "CLAUDE_CODE_HOST_SESSION_ID",
+        "PATCHMAP_REMOTE",
+        "PATCHMAP_SSH",
+        "PATCHMAP_REMOTE_TIMEOUT",
+    ):
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setattr(cli, "short_host", lambda: "here")
     return tmp_path
@@ -228,8 +234,8 @@ class TestRemote:
         monkeypatch.setattr(cli, "git_branch", lambda d: "LU-1-foo")
         argv = ["set", "--dir", ".", "--state", "PS1 in CI"]
         cmd = cli.remote_argv("webber", argv, cli.build_parser().parse_args(argv))
-        assert cmd[:4] == ["ssh", "-o", "BatchMode=yes", "webber"]
-        far = shlex.split(cmd[4])
+        assert cmd[:4] == ["ssh", "-o", "BatchMode=yes", "-o"] and cmd[-2] == "webber"
+        far = shlex.split(cmd[-1])
         assert far[:5] == [
             "env",
             "CLAUDE_CODE_SESSION_ID=sid-9",
@@ -255,13 +261,113 @@ class TestRemote:
     def test_show_mine_names_the_session(self, monkeypatch):
         monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "sid-9")
         argv = ["show", "--mine"]
-        far = shlex.split(cli.remote_argv("webber", argv, cli.build_parser().parse_args(argv))[4])
+        far = shlex.split(cli.remote_argv("webber", argv, cli.build_parser().parse_args(argv))[-1])
         assert far == ["patchmap", "show", "--session", "sid-9"]
 
     def test_map_host_runs_locally(self, capsys, monkeypatch):
         monkeypatch.setenv("PATCHMAP_REMOTE", "here")
         run(capsys, "set", "--patch", "5")
         assert cli.load()[0]["patch"] == 5
+
+
+FAKE_SSH = """#!/bin/sh
+# ssh stand-in: drop the -o options, run the command in <dir>/<dest> as HOME
+while [ "$1" = -o ]; do shift 2; done
+dest=$1; shift
+[ "$dest" = down ] && { echo "ssh: connect to host down port 22: Operation timed out" >&2; exit 255; }
+HOME=$(dirname "$0")/$dest exec sh -c "$1"
+"""
+
+
+class TestRemotes:
+    """Each host writes its own map; [remotes] reads the others' over ssh."""
+
+    @pytest.fixture
+    def sookie(self, isolated, monkeypatch):
+        ssh = isolated / "hosts" / "ssh"
+        ssh.parent.mkdir()
+        ssh.write_text(FAKE_SSH)
+        ssh.chmod(0o755)
+        monkeypatch.setenv("PATCHMAP_SSH", str(ssh))
+        (isolated / "patchmap.toml").write_text('[remotes]\nsookie = "sookie"\ngone = "down"\nhere = "here"\n')
+        home = isolated / "hosts" / "sookie" / ".claude"
+        home.mkdir(parents=True)
+        rows = [
+            {
+                "patch": 71736,
+                "ticket": "LU-20960",
+                "desc": "FIEMAP",
+                "host": "sookie",
+                "session": "s-sk",
+                "title": "FLR",
+            },
+            {"patch": "new", "dir": "~/src/x.wt/a", "host": "sookie", "state": "local"},
+        ]
+        (home / "patchmap.yaml").write_text(cli.HEADER + "".join(cli.dump_row(r) for r in rows))
+        return home / "patchmap.yaml"
+
+    def test_show_merges_and_warns_for_a_host_that_is_down(self, capsys, sookie):
+        run(capsys, "set", "--patch", "1", "--desc", "mine")
+        cli.main(["show", "--no-pager"])
+        cap = capsys.readouterr()
+        assert '1 ("mine")' in cap.out and '71736 ("LU-20960 FIEMAP")  ["FLR" (s-sk)]' in cap.out
+        assert "sookie:~/src/x.wt/a" in cap.out
+        assert "gone's map not read: ssh: connect to host down" in cap.err
+        assert "here's map" not in cap.err  # this host is never its own remote
+
+    def test_local_skips_remotes(self, capsys, sookie):
+        cli.main(["show", "--local", "--no-pager"])
+        cap = capsys.readouterr()
+        assert cap.out == "" and cap.err == ""
+
+    def test_json_names_the_map(self, capsys, sookie):
+        rows = json.loads(run(capsys, "show", "--json"))
+        assert {r["patch"]: r["map"] for r in rows} == {71736: "sookie", "new": "sookie"}
+
+    def test_get_finds_a_remote_row(self, capsys, sookie):
+        assert "patch: 71736" in run(capsys, "get", "71736")
+
+    def test_remote_row_wins_over_a_copy_for_its_host(self, capsys, sookie):
+        # rows this map held for sookie before sookie kept its own
+        cli.save([{"patch": 71736, "host": "sookie", "state": "old copy"}, {"patch": 9, "host": "sookie"}])
+        rows = json.loads(run(capsys, "show", "--json"))
+        assert [(r["patch"], r.get("map")) for r in rows if r["patch"] in (71736, 9)] == [(9, None), (71736, "sookie")]
+
+    def test_set_refuses_a_remote_row(self, capsys, sookie):
+        with pytest.raises(SystemExit, match=r"71736 .* is in sookie's map.*patchmap --on sookie set --patch 71736"):
+            cli.main(["set", "--patch", "71736", "--state", "landed"])
+        assert cli.load() == []
+
+    def test_rm_refuses_a_remote_row(self, capsys, sookie):
+        with pytest.raises(SystemExit, match=r"in sookie's map.*patchmap --on sookie rm 71736"):
+            cli.main(["rm", "71736"])
+
+    def test_set_goes_ahead_when_the_remote_is_down(self, capsys, sookie, isolated):
+        (isolated / "patchmap.toml").write_text('[remotes]\nsookie = "down"\n')
+        run(capsys, "set", "--patch", "71736", "--state", "x")
+        assert cli.load()[0]["patch"] == 71736
+
+    def test_on_runs_there_without_this_hosts_worktree(self, capsys, sookie, monkeypatch):
+        monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "sid-w")
+        seen = []
+        monkeypatch.setattr(
+            cli.subprocess, "run", lambda argv, **kw: seen.append(argv) or cli.subprocess.CompletedProcess(argv, 0)
+        )
+        with pytest.raises(SystemExit):
+            cli.main(["--on", "sookie", "set", "--patch", "71736", "--dir", "~/src/x.wt/a", "--state", "landed"])
+        far = shlex.split(seen[0][-1])
+        assert seen[0][-2] == "sookie" and far[0] == "env" and "CLAUDE_CODE_SESSION_ID=sid-w" in far
+        assert not any(a.startswith("PATCHMAP_HOST=") for a in far)
+        assert far[far.index("patchmap") :] == [
+            "patchmap",
+            "set",
+            "--patch",
+            "71736",
+            "--dir",
+            "~/src/x.wt/a",
+            "--state",
+            "landed",
+        ]
 
 
 CONF = """
