@@ -41,6 +41,11 @@ command on HOST over ssh, for a host allowed to log in there.  A session
 working on another host's worktree may still record it here with --host.
 PATCHMAP_REMOTE=HOST is the old opt-in other way round: every command runs
 on HOST, the map's host, as if from this one.
+
+A row whose state starts with "landed", "merged" or "abandoned" is closed:
+set stamps it with a `closed` time, and it is dropped from the map seven
+days later (PATCHMAP_RETAIN_DAYS), so a session marks a finished patch
+rather than removing its row, and show still lists it until then.
 """
 
 import argparse
@@ -69,9 +74,13 @@ FIELDS = [
     "app",
     "title",
     "state",
+    "closed",
     "updated",
     "updated_by",
 ]
+# A state that starts with one of these closes the row.
+CLOSED_STATE = re.compile(r"\s*(landed|merged|abandoned)\b", re.IGNORECASE)
+TIME_FORMAT = "%Y-%m-%d %H:%M"
 HEADER = "# patchmap.yaml: one line per patch; write it with `patchmap set`, read with `patchmap show`.\n"
 HOME = os.path.expanduser("~")
 # The map's name before patchmap moved here; the first run renames it.
@@ -133,7 +142,34 @@ def parse_row(line):
     return json.loads("{" + "".join(out) + "}")
 
 
+def retain_days():
+    try:
+        return float(os.environ.get("PATCHMAP_RETAIN_DAYS", "7"))
+    except ValueError:
+        return 7.0
+
+
+def is_closed(row):
+    return bool(CLOSED_STATE.match(str(row.get("state") or "")))
+
+
+def expired(row, now=None):
+    """Whether a closed row has been kept its retention period.  A row closed
+    before the closed stamp existed counts from its last update."""
+    if not is_closed(row):
+        return False
+    when = row.get("closed") or row.get("updated")
+    try:
+        closed = datetime.datetime.strptime(str(when), TIME_FORMAT)
+    except ValueError:
+        return False
+    now = now or datetime.datetime.now()
+    return now - closed > datetime.timedelta(days=retain_days())
+
+
 def load(path=None):
+    """This map's rows, less closed ones past retention, which the next
+    save then leaves out of the file."""
     path = path or MAP
     rows = []
     if os.path.exists(path):
@@ -147,7 +183,8 @@ def load(path=None):
                     # "lu" was the ticket's field before tickets were any tracker's
                     if "lu" in row:
                         row.setdefault("ticket", row.pop("lu"))
-                    rows.append(row)
+                    if not expired(row):
+                        rows.append(row)
     return rows
 
 
@@ -368,7 +405,8 @@ def load_remote(name, spec):
                 row.setdefault("ticket", row.pop("lu"))
             row.setdefault("host", name)
             row["map"] = name
-            rows.append(row)
+            if not expired(row):
+                rows.append(row)
     return rows
 
 
@@ -585,7 +623,13 @@ def cmd_set(args):
         row.update({k: v for k, v in updates.items() if v is not None})
         row.setdefault("patch", "new")
         row.setdefault("host", default_host())
-        row["updated"] = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
+        now = datetime.datetime.now().strftime(TIME_FORMAT)
+        row["updated"] = now
+        # closed stays the time the patch first closed; reopened, it goes
+        if not is_closed(row):
+            row.pop("closed", None)
+        elif not row.get("closed"):
+            row["closed"] = now
         # who changed someone else's row: a session id, or user@host from a shell
         if sid and row.get("session") == sid:
             row.pop("updated_by", None)
@@ -654,6 +698,7 @@ def cmd_show(args):
             + (f"  ({r['map']}'s map)" if r.get("map") and r["map"] != r.get("host") else "")
             + f"  branch {r.get('branch') or '-'}"
             f"  updated {r.get('updated', '?')}"
+            + (f"  closed {r['closed']}" if r.get("closed") else "")
             + (f" by {updated_by_label(r, names)}" if r.get("updated_by") else "")
             + (f"\n    {links}" if links else "")
         )

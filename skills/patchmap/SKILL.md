@@ -1,6 +1,6 @@
 ---
 name: patchmap
-description: This skill should be used to find or record which agent session owns a patch, with the patchmap CLI - "which session is working on 71234", "who owns this patch", "what patches does this session have", "which worktree is LU-12345 in", "record this patch in patchmap", "update my patchmap rows", "patchmap show", "list the stale patchmap rows", "remove the landed patches from patchmap". Covers reading the map before searching transcripts, when to set and update rows, the state text, links to the patch and ticket, session names, and a map kept on another host.
+description: This skill should be used to find or record which agent session owns a patch, with the patchmap CLI - "which session is working on 71234", "who owns this patch", "what patches does this session have", "which worktree is LU-12345 in", "record this patch in patchmap", "update my patchmap rows", "patchmap show", "list the stale patchmap rows", "mark this patch landed in patchmap". Covers reading the map before searching transcripts, when to set and update rows, the state text, links to the patch and ticket, session names, and a map kept on another host.
 version: 0.1.0
 ---
 
@@ -45,13 +45,20 @@ patchmap set --dir ~/src/x.wt/LU-12345-foo --ticket LU-12345 \
 patchmap set --dir ~/src/x.wt/LU-12345-foo --patch 71234 --state "PS1 in CI"
 # later, by number
 patchmap set --patch 71234 --state "PS2: review +1, waiting on CI"
-patchmap set --patch 71234 --state "landed"   # or: patchmap rm 71234
+# finished: mark it, do not remove it
+patchmap set --patch 71234 --state "landed"   # or "abandoned", or "merged"
 ```
 
 - **When to set it.**  When you start a patch, when you push a patch
   set, when it lands or is abandoned, when its worktree is removed, and
   each time you post a status summary.  A row that says "PS1 in CI"
   two days after landing is worse than no row.
+- **Finished patches are marked, not removed.**  A state that starts
+  with `landed`, `merged` or `abandoned` closes the row: `set` stamps it
+  `closed`, `show` keeps listing it for seven days so others can see what
+  just finished, and then patchmap drops it by itself
+  (`PATCHMAP_RETAIN_DAYS` changes the period).  Keep `rm` for a row that
+  was wrong, or a duplicate.
 - **The state** is a short phrase a person can act on: the patch set, then
   what it waits on (`PS3 in CI`, `local, tested, awaiting push OK`,
   `PS2 -1 from reviewer, fixing`).  Do not just write `in progress`.
