@@ -138,6 +138,12 @@ lreview run --repo <tree> --last 2 --agent codex -o /tmp/lreview-2nd.txt
 lreview run --repo <tree> --last 2 --agent cursor -o /tmp/lreview-2nd.txt
 ```
 
+The second backend can run at the same time as the first, on the
+same commits. Give each run its own `-o` file and read that: each run
+keeps its results in its own directory, `lreview-results/runs/<run>/`.
+The shared files at the top of `lreview-results/` (and what `lreview
+post` sends) belong to whichever run finished last.
+
 Use the default model of the backend. `lreview models --agent <name>`
 lists the other models:
 

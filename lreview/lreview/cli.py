@@ -791,10 +791,18 @@ def cmd_run(args) -> int:
     output = text_dump_path(args, results_dir)
     if output:
         from .text import write_batch_text
+        # The default dump is this run's own; the copy under the
+        # shared name holds whichever run finished last.
+        latest = None if args.output else output
+        if latest is not None:
+            output = config.run_dir / output.name
         try:
             written = write_batch_text(
                 output, results, repo=repo,
                 title=text_dump_title(args, repo, len(results)))
+            if latest is not None:
+                from .runner import _publish_copy
+                _publish_copy(written, latest)
             print(f"\nFull text dump: {written}")
         except OSError as exc:
             print(f"\nerror: could not write {output}: {exc}")

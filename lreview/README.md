@@ -794,9 +794,12 @@ finding with its file and line. Unlike the Markdown reports it also
 covers the reviews that came back **clean, failed, or timed out**, so
 the file accounts for all N patches.
 
-`--last` writes one by default at
+`--last` writes one by default in the run's own directory,
+`<results-dir>/runs/<run>/review-last<N>.txt`, and copies it to
 `<results-dir>/review-last<N>.txt`; `--output` overrides the path and
-works for Gerrit batches too.
+works for Gerrit batches too. The dump is built from the run's own
+files, so two runs over the same commits at once (one per `--agent`,
+say) each report their own findings.
 
 ```
 ========================================================================
@@ -840,8 +843,24 @@ lreview-results/
 ├── markdown/
 │   └── 64086_LU-..._ps40.md          # human-readable report (see below)
 ├── review-last3.txt                  # --last text dump (see above)
+├── runs/20260828-153012.1234/        # one directory per run
+│   ├── gerrit-review-64086_ps40.json # this run's own review files
+│   ├── review-metadata-64086_ps40.json
+│   ├── markdown/64086_LU-..._ps40.md
+│   └── review-last3.txt
 └── summary.json                      # per-change manifest (see above)
 ```
+
+A run writes each review's files into its own directory under
+`runs/`, named for its start time and pid, and its `--output` dump and
+end-of-run listing read only those. When the run ends it publishes
+them, under the manifest lock, to the change-keyed names at the top
+of the results directory and records the run in the summary entry's
+`run` field. Those top-level files and `summary.json` therefore always
+describe the same run, the last one to finish, and that is what
+`post`, `render` and `chat` use. Concurrent runs over the same
+changes never overwrite each other's results; the directory of the
+run that finished first still holds what it found.
 
 Every completed review also gets a **human-readable Markdown
 report** under `markdown/<change>_<subject>_ps<N>.md` — change link,

@@ -5,8 +5,12 @@ review-prompts review-core.md instruction, inside a dedicated git
 worktree of the source repository. The prompt writes
 ./gerrit-review.json (in the worktree) only when it finds issues, and
 ./review-metadata.json for every completed analysis; the runner
-collects both into the results directory suffixed by <change>_ps<N>
-so parallel and repeated runs never overwrite each other.
+collects both into the run's own directory, <results-dir>/runs/<run id>,
+so concurrent runs over the same changes never overwrite each other.
+When the run ends, under the summary lock, each review is published to
+the change-keyed names at the top of the results directory
+(gerrit-review-<change>_ps<N>.json and friends) that summary.json,
+`post` and `render` read: those always hold the latest run to finish.
 review-metadata.json doubles as the completion marker: a run that
 produced neither file did not finish and is recorded as failed, not
 clean.
@@ -347,6 +351,20 @@ def parse_session_id(log_path: Path) -> Optional[str]:
     return None
 
 
+RUNS_SUBDIR = "runs"
+_RUN_SEQ = iter(range(1, 1 << 62))
+_RUN_SEQ_LOCK = threading.Lock()
+
+
+def new_run_id() -> str:
+    """<start time>.<pid>, plus a sequence number after the first in
+    one process, so no two invocations ever share a run directory."""
+    with _RUN_SEQ_LOCK:
+        seq = next(_RUN_SEQ)
+    run_id = f"{time.strftime('%Y%m%d-%H%M%S')}.{os.getpid()}"
+    return run_id if seq == 1 else f"{run_id}-{seq}"
+
+
 def reviewed_label(change) -> str:
     """What a review run looked at: "ps<N> <sha12>" or "commit <sha12>"."""
     if change.patchset:
@@ -396,6 +414,11 @@ class ReviewResult:
     fallback_from: Optional[str] = None
     # The manifest's "validation" record when --validate ran (validate.py)
     validation: Optional[dict] = None
+    # The run directory this review's artifacts were written to; None
+    # for a result whose artifacts sit in the results directory itself
+    run_dir: Optional[Path] = None
+    metadata_path: Optional[Path] = None
+    invalid_path: Optional[Path] = None
 
 
 @dataclass
@@ -451,8 +474,16 @@ class BatchConfig:
     # --validate: after each review, show the selected findings on
     # ltvm VMs (validate.py); None: no validation
     validate: Optional[Any] = None
+    # Names this invocation's directory under results_dir/runs
+    run_id: Optional[str] = None
+
+    @property
+    def run_dir(self) -> Path:
+        return self.results_dir / RUNS_SUBDIR / self.run_id
 
     def __post_init__(self) -> None:
+        if self.run_id is None:
+            self.run_id = new_run_id()
         # git -C <repo> resolves relative paths against the repo, not
         # our cwd — always hand git absolute paths.
         self.repo = Path(self.repo).expanduser().resolve()
@@ -1297,15 +1328,14 @@ def _collect_json(source: Path, dest: Path, validate=None):
 
 
 def run_log_path(config: BatchConfig, change: ResolvedChange) -> Path:
-    """Per-run log file, stamped with the start time (plus pid, so
+    """Per-run log file, named for the run (start time and pid, so
     concurrent invocations reviewing the same change never share a
     log). Every run's log is preserved — they are the only ground
     truth for comparing runs — and summary.json records which log
     belongs to the current entry."""
-    stamp = time.strftime("%Y%m%d-%H%M%S")
     return (config.results_dir /
             f"kreview-{change.slug}{artifact_tag(config.mode)}"
-            f"-{stamp}.{os.getpid()}.log")
+            f"-{config.run_id}.log")
 
 
 def run_review(
@@ -1467,13 +1497,17 @@ def _run_review(config, change, worktree_dir, log_path, session,
 
     # review-metadata.json is written for every completed analysis;
     # collect it (best effort) and use it as the completion marker.
+    run_dir = config.run_dir
+    run_dir.mkdir(parents=True, exist_ok=True)
     severity = None
+    metadata_path = None
     if metadata_json.is_file():
-        metadata, _ = _collect_json(
-            metadata_json,
-            config.results_dir / f"review-metadata-{change.slug}{tag}.json")
+        metadata_path = run_dir / f"review-metadata-{change.slug}{tag}.json"
+        metadata, _ = _collect_json(metadata_json, metadata_path)
         if metadata:
             severity = metadata.get("issue-severity-score")
+        else:
+            metadata_path = None
 
     stats = _elapsed(duration)
     if tokens is not None:
@@ -1533,24 +1567,12 @@ def _run_review(config, change, worktree_dir, log_path, session,
                       "run to completion"
                       + (", nor when asked again" if asked_for_metadata
                          else ""))
-        # A completed clean review supersedes earlier findings
-        # artifacts for the same change+patchset: drop the stale
-        # findings JSON so the results directory never shows findings
-        # the latest run withdrew, and write the report saying clean.
-        dest_json = (config.results_dir /
-                     f"{json_prefix}-{change.slug}{tag}.json")
-        for stale in (dest_json, dest_json.with_suffix(".invalid")):
-            if stale.exists():
-                try:
-                    stale.unlink()
-                    _log(f"[{change.slug}] note: removed superseded "
-                         f"{stale.name}")
-                except OSError:
-                    pass
+        # Publishing a clean review (publish_result) drops the
+        # change's earlier findings JSON from the results directory.
         markdown_path = None
         try:
             markdown_path = write_review_markdown(
-                config.results_dir, change, None, severity=severity,
+                run_dir, change, None, severity=severity,
                 model=model, tokens=tokens, cost_usd=cost_usd,
                 duration=duration, memory=memory_doc, tag=tag)
         except Exception as exc:  # noqa: BLE001 - the report is a
@@ -1562,10 +1584,10 @@ def _run_review(config, change, worktree_dir, log_path, session,
             change, STATUS_CLEAN, mode=config.mode, severity=severity,
             model=model,
             tokens=tokens, cost_usd=cost_usd, duration=duration,
-            markdown_path=markdown_path, log_path=log_path)
+            markdown_path=markdown_path, log_path=log_path,
+            run_dir=run_dir, metadata_path=metadata_path)
 
-    dest_json = (config.results_dir /
-                 f"{json_prefix}-{change.slug}{tag}.json")
+    dest_json = run_dir / f"{json_prefix}-{change.slug}{tag}.json"
     validate = None
     if getattr(change, "provider", None) == "github":
         def validate(spec):
@@ -1575,17 +1597,20 @@ def _run_review(config, change, worktree_dir, log_path, session,
     if spec is None:
         _log(f"[{change.slug}] {console.color('red', 'INVALID JSON')} "
              f"output: {error}")
+        invalid = dest_json.with_suffix(".invalid")
         return ReviewResult(
             change, STATUS_INVALID_JSON, mode=config.mode,
             duration=duration,
             log_path=log_path, model=model, tokens=tokens,
-            cost_usd=cost_usd, error=error)
+            cost_usd=cost_usd, error=error, run_dir=run_dir,
+            metadata_path=metadata_path,
+            invalid_path=invalid if invalid.is_file() else None)
 
     findings = count_findings(spec)
     markdown_path = None
     try:
         markdown_path = write_review_markdown(
-            config.results_dir, change, spec, severity=severity,
+            run_dir, change, spec, severity=severity,
             model=model, tokens=tokens, cost_usd=cost_usd,
             duration=duration, memory=memory_doc, tag=tag)
     except Exception as exc:  # noqa: BLE001 - the report is a
@@ -1605,7 +1630,7 @@ def _run_review(config, change, worktree_dir, log_path, session,
         severity=severity,
         model=model, tokens=tokens, cost_usd=cost_usd, duration=duration,
         json_path=dest_json, markdown_path=markdown_path,
-        log_path=log_path)
+        log_path=log_path, run_dir=run_dir, metadata_path=metadata_path)
 
 
 def _refusal_fallback(config: BatchConfig,
@@ -1864,6 +1889,14 @@ def run_batch(
     if in_place and len(changes) != 1:
         raise ValueError("in_place reviews take exactly one change")
     config.results_dir.mkdir(parents=True, exist_ok=True)
+    # Every batch gets a run directory of its own, even one reusing a
+    # config whose run has already written there
+    while True:
+        try:
+            config.run_dir.mkdir(parents=True)
+            break
+        except FileExistsError:
+            config.run_id = new_run_id()
     if not in_place and not config.keep_worktrees:
         stranded = wt.reap_orphan_worktrees(config.worktrees_dir)
         if stranded:
@@ -1975,6 +2008,51 @@ def run_batch(
     return results
 
 
+def _publish_copy(src: Path, dest: Path) -> None:
+    """Copy src over dest atomically, so a reader never sees half."""
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest.with_name(f".{dest.name}.{os.getpid()}.tmp")
+    shutil.copyfile(src, tmp)
+    os.replace(tmp, dest)
+
+
+def publish_result(results_dir: Path, result: ReviewResult) -> None:
+    """Copy a review's run-directory artifacts to the change-keyed
+    names at the top of results_dir, the ones summary.json names and
+    `post` and `render` read.  Called under the summary lock, so the
+    published files and the manifest entry always come from the same
+    run.  A clean review removes the change's earlier findings JSON;
+    a review that produced nothing usable publishes nothing."""
+    run_dir = result.run_dir
+    if run_dir is None or result.status not in (
+            STATUS_FINDINGS, STATUS_CLEAN, STATUS_INVALID_JSON):
+        return
+    change = result.change
+    tag = artifact_tag(result.mode)
+
+    def canonical(path: Path) -> Path:
+        return results_dir / path.relative_to(run_dir)
+
+    try:
+        for path in (result.metadata_path, result.markdown_path,
+                     result.json_path, result.invalid_path):
+            if path is not None and path.is_file():
+                _publish_copy(path, canonical(path))
+        if result.status == STATUS_CLEAN:
+            prefix = ("review-result"
+                      if getattr(change, "provider", None) == "github"
+                      else "gerrit-review")
+            stale = results_dir / f"{prefix}-{change.slug}{tag}.json"
+            for path in (stale, stale.with_suffix(".invalid")):
+                if path.exists():
+                    path.unlink()
+                    _log(f"[{change.slug}] note: removed superseded "
+                         f"{path.name}")
+    except (OSError, ValueError) as exc:
+        _log(f"[{change.slug}] warning: could not publish the review to "
+             f"{results_dir}: {exc}")
+
+
 def update_summary(results_dir: Path, results: list[ReviewResult],
                    repo: Optional[Path] = None) -> None:
     """Merge results into the summary manifest (keyed by change).
@@ -1988,6 +2066,7 @@ def update_summary(results_dir: Path, results: list[ReviewResult],
     with locked_summary(results_dir) as summary:
         for result in results:
             change = result.change
+            publish_result(results_dir, result)
             # Local reviews have no change number; key them by slug;
             # GitHub PRs by repo#number. Non-full modes are namespaced
             # (e.g. "64620-light") so a light run never replaces a
@@ -2036,6 +2115,10 @@ def update_summary(results_dir: Path, results: list[ReviewResult],
                              **(result.session_options or {})}
                             if result.session_id else None),
                 "log": result.log_path.name if result.log_path else None,
+                "run": (str(result.run_dir.relative_to(results_dir))
+                        if result.run_dir
+                        and result.run_dir.is_relative_to(results_dir)
+                        else None),
                 "telemetry": result.telemetry,
                 "error": result.error,
                 "stalls": result.stalls or None,
