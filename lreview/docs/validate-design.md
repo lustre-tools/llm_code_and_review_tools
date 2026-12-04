@@ -193,7 +193,7 @@ A post needs the baseline run. So lreview tests a kept confirmed verdict again w
 }
 ```
 
-Paths are relative to the evidence directory, `validation-<slug>/`. lreview also writes `validation-<slug>.md`, an index with one line for each finding and a link to its report. At the end of a run, stdout lists each finding with its verdict and report path. Then it gives the index, the refuted findings file, and the ticket reminder for a merged change.
+Paths are relative to the evidence directory, `validation-<slug>/`. A run writes all of these files to its own directory, `runs/<run>/`, starting the evidence directory from the published one so kept verdicts keep their evidence. They are copied to the top of the results directory when the run records its summary entry, under the summary lock. lreview also writes `validation-<slug>.md`, an index with one line for each finding and a link to its report. At the end of a run, stdout lists each finding with its verdict and report path. Then it gives the index, the refuted findings file, and the ticket reminder for a merged change.
 
 lreview validates this file in `_collect_json`, as it does `gerrit-review.json`. Each selected ID must have exactly one entry. A missing entry becomes `inconclusive` with the summary "validator gave no verdict".
 

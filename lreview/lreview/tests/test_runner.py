@@ -639,13 +639,39 @@ class TestRunBatch:
         assert summary["101"]["run"] == f"runs/{config.run_id}"
 
     def test_concurrent_runs_keep_their_own_results(
-            self, repo, tmp_path, stub_claude):
+            self, repo, tmp_path, stub_claude, monkeypatch):
         """Two runs over the same commit at once (say claude and
         codex) each keep and report their own findings; the shared
         change-keyed files and summary.json name the run that finished
         last, and agree with each other."""
+        from lreview import validate as v
         from lreview.markdown import render_existing
         from lreview.text import batch_text
+
+        def fake_validation(cfg, vcfg, change, worktree, findings, mode,
+                            **kw):
+            # Each run's validator confirms its first finding, and run B
+            # refutes its second; evidence names the run.
+            who = "A" if "a.json" in cfg.env["STUB_SPEC"] else "B"
+            json_name, dir_name = v.artifact_names(change.slug, mode)
+            items = [{"id": f.id, "class": f.cls, "file": f.file,
+                      "line": f.line, "comment_index": f.index,
+                      "verdict": "refuted" if f.index else "confirmed",
+                      "summary": f"verdict-of-{who}",
+                      "report": f"{f.id}/report.md"} for f in findings]
+            for item in items:
+                evidence = cfg.run_dir / dir_name / item["id"]
+                evidence.mkdir(parents=True)
+                (evidence / "report.md").write_text(f"evidence-of-{who}")
+            validation = {"findings": items, "evidence_dir": dir_name,
+                          "tested": {"sha": change.sha, "patchset": 1}}
+            record = {"status": "done", "dir": dir_name, "error": None}
+            record.update(v.finish(cfg.run_dir, json_name, validation,
+                                   False, kw.get("review_spec")))
+            return record
+
+        monkeypatch.setattr("lreview.validate.run_validation",
+                            fake_validation)
 
         sha = _commit_with_marker(repo, "HAS_FINDINGS",
                                   json.dumps(REVIEW_SPEC))
@@ -668,11 +694,13 @@ class TestRunBatch:
             repo=repo, results_dir=tmp_path / "results",
             worktrees_dir=tmp_path / "wt-a",
             env={"STUB_SPEC": str(tmp_path / "a.json"),
-                 "STUB_WAIT_FOR": str(released)})
+                 "STUB_WAIT_FOR": str(released)},
+            validate=v.ValidateConfig(classes=("minor",)))
         config_b = BatchConfig(
             repo=repo, results_dir=tmp_path / "results",
             worktrees_dir=tmp_path / "wt-b",
-            env={"STUB_SPEC": str(tmp_path / "b.json")})
+            env={"STUB_SPEC": str(tmp_path / "b.json")},
+            validate=v.ValidateConfig(classes=("minor",)))
         assert config_a.run_dir != config_b.run_dir
 
         import threading
@@ -711,6 +739,24 @@ class TestRunBatch:
         written, skipped = render_existing(results_dir=results_dir)
         assert not skipped
         assert any("only-in-A" in p.read_text() for p in written)
+
+        # The validations too: each run's own, and A's published
+        record_a, record_b = result_a.validation, result_b.validation
+        assert record_a["counts"]["confirmed"] == 1
+        assert record_b["refuted"]
+        own_b = json.loads(
+            (config_b.run_dir / record_b["json"]).read_text())
+        assert {i["summary"] for i in own_b["findings"]} == {"verdict-of-B"}
+        assert (config_b.run_dir / record_b["refuted"]).is_file()
+        assert entry["validation"] == record_a
+        published = v.load_validation(results_dir, entry)
+        assert {i["summary"] for i in published["findings"]} == {
+            "verdict-of-A"}
+        evidence = results_dir / record_a["dir"]
+        assert [p.read_text() for p in evidence.rglob("report.md")] == [
+            "evidence-of-A"]
+        # B's refuted findings file went with B's verdicts
+        assert not (results_dir / v.refuted_name(record_a["json"])).exists()
 
     def test_light_mode_namespaced_artifacts(self, repo, tmp_path,
                                              stub_claude):

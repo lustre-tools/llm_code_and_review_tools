@@ -2038,6 +2038,9 @@ def publish_result(results_dir: Path, result: ReviewResult) -> None:
                      result.json_path, result.invalid_path):
             if path is not None and path.is_file():
                 _publish_copy(path, canonical(path))
+        if result.validation:
+            from .validate import publish_validation
+            publish_validation(results_dir, run_dir, result.validation)
         if result.status == STATUS_CLEAN:
             prefix = ("review-result"
                       if getattr(change, "provider", None) == "github"

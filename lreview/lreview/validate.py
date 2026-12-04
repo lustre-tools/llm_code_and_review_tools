@@ -707,6 +707,51 @@ def plan_findings(spec: Optional[dict], vcfg: ValidateConfig,
     return findings, todo, kept
 
 
+def _seed_evidence(results_dir: Path, dest: Path, dir_name: str) -> None:
+    """Start a run's evidence directory from the published one, so the
+    evidence of kept verdicts travels with the run's verdicts."""
+    published = results_dir / dir_name
+    if published.is_dir() and not dest.exists():
+        shutil.copytree(published, dest, symlinks=True)
+
+
+def publish_validation(results_dir: Path, run_dir: Path,
+                       record: Optional[dict]) -> None:
+    """Copy a validation's files from the run directory to the names at
+    the top of results_dir that summary.json, `post` and the reports
+    read.  Called under the summary lock with the manifest entry that
+    records this validation, so they always come from the same run."""
+    if not record or not record.get("json"):
+        return
+    json_name = record["json"]
+    for name in (json_name, record.get("index")):
+        if name and (run_dir / name).is_file():
+            _publish_file(run_dir / name, results_dir / name)
+    refuted = results_dir / refuted_name(json_name)
+    if record.get("refuted"):
+        _publish_file(run_dir / record["refuted"], refuted)
+    elif refuted.exists():
+        refuted.unlink()
+    dir_name = record.get("dir")
+    if dir_name and (run_dir / dir_name).is_dir():
+        dest = results_dir / dir_name
+        tmp = results_dir / f".{dir_name}.{os.getpid()}.tmp"
+        old = results_dir / f".{dir_name}.{os.getpid()}.old"
+        for path in (tmp, old):
+            shutil.rmtree(path, ignore_errors=True)
+        shutil.copytree(run_dir / dir_name, tmp, symlinks=True)
+        if dest.exists():
+            dest.rename(old)
+        tmp.rename(dest)
+        shutil.rmtree(old, ignore_errors=True)
+
+
+def _publish_file(src: Path, dest: Path) -> None:
+    tmp = dest.with_name(f".{dest.name}.{os.getpid()}.tmp")
+    shutil.copyfile(src, tmp)
+    os.replace(tmp, dest)
+
+
 def _collect(src: Path, dest: Path, ids: list[str]) -> None:
     """Copy the validator's validation/ directory into the results.
     A finding tested again loses its old evidence first; the evidence
@@ -833,7 +878,12 @@ def run_validation(config, vcfg: ValidateConfig, change, worktree: Path,
             error = error or f"{VALIDATION_JSON_NAME}: {exc}"
     elif error is None:
         error = f"validator wrote no {VALIDATION_JSON_NAME}"
-    dest = config.results_dir / dir_name
+    # Written to the run's own directory; publish_validation copies
+    # them to results_dir with the run's manifest entry.
+    base = config.run_dir
+    base.mkdir(parents=True, exist_ok=True)
+    dest = base / dir_name
+    _seed_evidence(config.results_dir, dest, dir_name)
     _collect(worktree / VALIDATION_DIR_NAME, dest, [f.id for f in findings])
     validation = normalize(spec, findings, error, dest, tested)
     stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
@@ -848,7 +898,7 @@ def run_validation(config, vcfg: ValidateConfig, change, worktree: Path,
                             "branch": tested.branch}
     validation["model"] = record["model"]
     record["dir"] = dir_name
-    record.update(finish(config.results_dir, json_name, validation,
+    record.update(finish(base, json_name, validation,
                          on_gerrit, review_spec))
     record["error"] = error
     color = "red" if error else "green"
@@ -894,7 +944,7 @@ def validate_change(config, vcfg: ValidateConfig, change,
     user's checkout) is validated in a worktree of its own."""
     from .runner import _log
     slug = slug or change.slug
-    json_name, _ = artifact_names(slug, mode)
+    json_name, dir_name = artifact_names(slug, mode)
     tested = tested_revision(change)
     previous = previous_validation(config.results_dir, json_name, tested)
     findings, todo, kept = plan_findings(
@@ -911,7 +961,12 @@ def validate_change(config, vcfg: ValidateConfig, change,
                   "model": previous.get("model"), "revision": tested.sha,
                   "patchset": tested.patchset, "merged": tested.merged,
                   "dir": previous.get("evidence_dir"), "error": None}
-        record.update(finish(config.results_dir, json_name, validation,
+        base = config.run_dir
+        base.mkdir(parents=True, exist_ok=True)
+        if record["dir"]:
+            _seed_evidence(config.results_dir, base / record["dir"],
+                           record["dir"])
+        record.update(finish(base, json_name, validation,
                              on_gerrit, spec))
         return record
     from . import worktree as wt

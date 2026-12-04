@@ -760,7 +760,7 @@ def cmd_run(args) -> int:
         if vcfg is not None and result.status == STATUS_FINDINGS:
             print(f"  {'':<16} validation: "
                   f"{validation_text(result.validation)}")
-            print_report(results_dir, result.validation,
+            print_report(result.run_dir or results_dir, result.validation,
                          postable=bool(result.change.number))
 
     total_tokens = sum(r.tokens for r in results if r.tokens)
@@ -1213,7 +1213,7 @@ def cmd_validate(args) -> int:
     from datetime import datetime, timezone
     from .manifest import locked_summary, read_summary
     from .runner import kill_running_reviews, prepare_worktree
-    from .validate import validate_change
+    from .validate import publish_validation, validate_change
     from .worktree import is_git_repo, remove_worktree
 
     results_dir = Path(args.results_dir).expanduser().resolve()
@@ -1323,6 +1323,7 @@ def cmd_validate(args) -> int:
                     if (now is not None
                             and now.get("source") not in READ_SOURCES):
                         continue  # a review of lreview's own came first
+                    publish_validation(results_dir, config.run_dir, record)
                     current[key] = {**fields, "validation": record,
                                     "reviewed_at": datetime.now(
                                         timezone.utc).isoformat(
@@ -1333,6 +1334,7 @@ def cmd_validate(args) -> int:
                 # these verdicts belong to the old one.
                 if now and record is not None and \
                         now.get("sha") == entries[key]["sha"]:
+                    publish_validation(results_dir, config.run_dir, record)
                     now["validation"] = record
 
     print("\n=== Validation summary ===")
@@ -1344,7 +1346,7 @@ def cmd_validate(args) -> int:
             failed += 1
         local = bool((now.get(key) or {}).get("local"))
         print(f"  {key:<16} {validation_text(record)}")
-        print_report(results_dir, record, postable=not local)
+        print_report(config.run_dir, record, postable=not local)
         # Only an entry in the manifest can be posted, and never a
         # local review.
         if key in now and not local and record is not None:

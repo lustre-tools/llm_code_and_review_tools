@@ -537,10 +537,20 @@ class TestRunValidation:
         assert record["counts"]["inconclusive"] == 1  # F2: no entry
         assert record["vms_destroyed"] == ["vm1"]
         assert destroyed == [v.owner_id(change)]
-        saved = json.loads((config.results_dir / record["json"]).read_text())
+        # Written to the run's own directory, then published with the
+        # run's manifest entry
+        run_dir = config.run_dir
+        assert not (config.results_dir / record["json"]).exists()
+        saved = json.loads((run_dir / record["json"]).read_text())
         assert saved["evidence_dir"] == record["dir"]
+        assert (run_dir / record["dir"] / "F1" /
+                "output.txt").read_text() == "oops"
+        v.publish_validation(config.results_dir, run_dir, record)
+        assert json.loads((config.results_dir / record["json"])
+                          .read_text()) == saved
         assert (config.results_dir / record["dir"] / "F1" /
                 "output.txt").read_text() == "oops"
+        assert (config.results_dir / record["index"]).is_file()
         assert seen["env"]["LTVM_OWNER_ID"] == v.owner_id(change)
         assert seen["env"]["BASH_MAX_TIMEOUT_MS"] == str(
             v.BASH_MAX_TIMEOUT_MS)
@@ -649,8 +659,12 @@ class TestRunValidation:
             return 0
 
         monkeypatch.setattr("lreview.runner._run_agent", fake_run)
+        from lreview.runner import new_run_id
+        config.run_id = new_run_id()  # each call is a run of its own
         record = v.validate_change(config, vcfg or v.ValidateConfig(),
                                    change or _change(), worktree, SPEC)
+        if record:
+            v.publish_validation(config.results_dir, config.run_dir, record)
         return asked, record
 
     def test_second_run_tests_only_inconclusive(self, setup, monkeypatch):
@@ -1134,8 +1148,16 @@ class TestCmdValidate:
                             lambda cfg, change: tmp_path)
         monkeypatch.setattr("lreview.worktree.remove_worktree",
                             lambda repo, path: None)
+        def fake_validate(cfg, *a, **k):
+            # The validator writes into the run's directory
+            name = (record or {}).get("json")
+            if name and (results / name).is_file():
+                cfg.run_dir.mkdir(parents=True, exist_ok=True)
+                (results / name).rename(cfg.run_dir / name)
+            return record
+
         monkeypatch.setattr("lreview.validate.validate_change",
-                            lambda *a, **k: record)
+                            fake_validate)
         posted = []
         monkeypatch.setattr(cli, "post_results",
                             lambda results_dir, changes, prefix:

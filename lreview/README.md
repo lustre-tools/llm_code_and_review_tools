@@ -494,7 +494,12 @@ lreview validate 64086 --drafts --validate-classes minor --post  # your drafts
   The top of `repro.sh` gives the VM setup. `report.md` is a QA bug
   report: environment, steps, expected and actual result, evidence,
   analysis and debug hints. The text dump of a local review holds the
-  reports.
+  reports. Like the review's own files, they are written to the run's
+  directory under `runs/` and published to the top of the results
+  directory with the run's summary entry (an evidence directory is
+  replaced whole, the evidence of kept verdicts included), so two runs
+  validating the same change never mix their verdicts. `lreview
+  validate` works the same way.
 - At the end of the run, stdout lists each finding with its verdict and
   report.
 - `post` holds refuted and obsolete findings back. Each confirmed
