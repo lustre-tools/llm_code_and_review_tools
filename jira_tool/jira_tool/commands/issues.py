@@ -7,7 +7,7 @@ import click
 
 from ..client import ISSUE_FIELDS
 from ..envelope import success_response
-from ..errors import ConfigError, ExitCode, JiraToolError
+from ..errors import ConfigError, ErrorCode, ExitCode, InvalidInputError, JiraToolError
 from ._helpers import (
     _custom_fields,
     _normalize_comments,
@@ -230,7 +230,6 @@ def register(main):
 
             # Conflict guard
             if replace_label_list and (add_label_list or remove_label_list):
-                from ..errors import ErrorCode, InvalidInputError
                 raise InvalidInputError(
                     code=ErrorCode.INVALID_INPUT,
                     message="--replace-labels cannot be combined with --labels or --remove-labels.",
@@ -238,7 +237,6 @@ def register(main):
 
             # Check if any updates are requested
             if all(v is None for v in [summary, description, assignee, priority, add_label_list, remove_label_list, replace_label_list, epic]):
-                from ..errors import ErrorCode, InvalidInputError
                 raise InvalidInputError(
                     code=ErrorCode.INVALID_INPUT,
                     message="No fields specified to update. Use --summary, --description, --assignee, --priority, --labels, --remove-labels, --replace-labels, or --epic.",
@@ -254,6 +252,21 @@ def register(main):
             # On Cloud, resolve display names/emails to accountIds for assignee
             if assignee and client.config.is_cloud and assignee != "":
                 assignee = resolve_cloud_user(client, assignee)
+            elif assignee:
+                # Server answers an unknown or deactivated assignee with a
+                # proxy 400 page that names neither.
+                found = client.get_user(assignee)
+                if found.get("active") is False:
+                    raise InvalidInputError(
+                        code=ErrorCode.USER_INACTIVE,
+                        message=(
+                            f"JIRA user '{found.get('name') or assignee}' "
+                            f"({found.get('displayName') or 'no display name'}) is "
+                            "deactivated and cannot be assigned issues. The same "
+                            "person may have another, active username."
+                        ),
+                    )
+                assignee = found.get("name") or assignee
 
             # Get current issue state for comparison
             issue_before = client.get_issue(key, fields=["summary", "status", "assignee", "priority", "labels"])
@@ -435,7 +448,6 @@ def register(main):
                             f"  {t.get('id')}: {t.get('name')} -> {t.get('to', {}).get('name')}"
                             for t in substring_matches
                         ]
-                        from ..errors import ErrorCode, InvalidInputError
                         raise InvalidInputError(
                             code=ErrorCode.INVALID_INPUT,
                             message=f"Ambiguous match for '{transition_name_or_id}'. Did you mean:\n" + "\n".join(options),
@@ -446,7 +458,6 @@ def register(main):
                         f"  {t.get('id')}: {t.get('name')} -> {t.get('to', {}).get('name')}"
                         for t in transitions
                     ]
-                    from ..errors import ErrorCode, InvalidInputError
                     raise InvalidInputError(
                         code=ErrorCode.INVALID_INPUT,
                         message=f"No transition matching '{transition_name_or_id}'. Available:\n" + "\n".join(available),
@@ -573,7 +584,6 @@ def register(main):
                 issue_types = client.get_issue_types(project_key)
                 subtask_types = [t for t in issue_types if t.get("subtask")]
                 if not subtask_types:
-                    from ..errors import ErrorCode, InvalidInputError
                     raise InvalidInputError(
                         code=ErrorCode.INVALID_INPUT,
                         message=f"No subtask issue types found for project {project_key}. "
@@ -671,7 +681,6 @@ def register(main):
 
             issuetype = client.get_issue(key, fields=["issuetype"])["fields"]["issuetype"]
             if not issuetype.get("subtask"):
-                from ..errors import ErrorCode, InvalidInputError
                 raise InvalidInputError(
                     code=ErrorCode.INVALID_INPUT,
                     message=f"{key} is a {issuetype.get('name')}, not a subtask; not deleting it.",

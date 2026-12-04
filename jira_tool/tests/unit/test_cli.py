@@ -1744,6 +1744,12 @@ class TestCLIIssueUpdate:
         """Should update issue assignee."""
         responses.add(
             responses.GET,
+            "https://jira.example.com/rest/api/2/user",
+            json={"name": "jdoe", "displayName": "John Doe", "active": True},
+            status=200,
+        )
+        responses.add(
+            responses.GET,
             "https://jira.example.com/rest/api/2/issue/PROJ-123",
             json={"key": "PROJ-123", "fields": {"assignee": None}},
             status=200,
@@ -2682,3 +2688,64 @@ class TestCLICommentBodyFile:
         f.write_text("  \n")
         result = runner.invoke(main, ["comment", "PROJ-1", "--body-file", str(f)])
         assert result.exit_code != 0
+
+
+class TestCLIIssueAssign:
+    """Tests for 'jira assign' on Server."""
+
+    @responses.activate
+    def test_assign_deactivated_user_is_refused(self, runner, mock_env):
+        """A deactivated assignee draws a bare proxy 400; say what it is."""
+        responses.add(
+            responses.GET,
+            "https://jira.example.com/rest/api/2/user",
+            json={"name": "paf", "displayName": "Patrick Farrell", "active": False},
+            status=200,
+        )
+        result = runner.invoke(main, ["--envelope", "assign", "PROJ-123", "paf"])
+        assert result.exit_code == 4
+        data = json.loads(result.output)
+        assert data["error"]["code"] == "USER_INACTIVE"
+        assert "Patrick Farrell" in data["error"]["message"]
+        assert len(responses.calls) == 1
+
+    @responses.activate
+    def test_assign_unknown_user_is_not_found(self, runner, mock_env):
+        """An unknown username fails before the update, as USER_NOT_FOUND."""
+        responses.add(
+            responses.GET,
+            "https://jira.example.com/rest/api/2/user",
+            body="<html>Not Found</html>",
+            status=404,
+        )
+        result = runner.invoke(main, ["--envelope", "assign", "PROJ-123", "nobody"])
+        assert result.exit_code == 3
+        data = json.loads(result.output)
+        assert data["error"]["code"] == "USER_NOT_FOUND"
+        assert len(responses.calls) == 1
+
+    @responses.activate
+    def test_assign_active_user(self, runner, mock_env):
+        """An active user is assigned by the username Jira returns."""
+        responses.add(
+            responses.GET,
+            "https://jira.example.com/rest/api/2/user",
+            json={"name": "jdoe", "displayName": "John Doe", "active": True},
+            status=200,
+        )
+        issue = {"key": "PROJ-123", "fields": {"assignee": {"displayName": "John Doe"}}}
+        responses.add(responses.GET,
+                      "https://jira.example.com/rest/api/2/issue/PROJ-123",
+                      json=issue, status=200)
+        responses.add(responses.PUT,
+                      "https://jira.example.com/rest/api/2/issue/PROJ-123",
+                      status=204)
+        responses.add(responses.GET,
+                      "https://jira.example.com/rest/api/2/issue/PROJ-123",
+                      json=issue, status=200)
+        result = runner.invoke(main, ["--envelope", "assign", "PROJ-123", "JDoe"])
+        assert result.exit_code == 0, result.output
+        data = json.loads(result.output)
+        assert data["data"]["assignee"] == "John Doe"
+        put = [c for c in responses.calls if c.request.method == "PUT"][0]
+        assert json.loads(put.request.body)["fields"]["assignee"] == {"name": "jdoe"}
