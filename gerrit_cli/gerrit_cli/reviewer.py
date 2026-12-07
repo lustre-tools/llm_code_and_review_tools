@@ -442,6 +442,7 @@ class CodeReviewer:
             current_revision=current_rev,
             owner=Author.from_gerrit(change.get("owner", {})),
             url=self.client.format_change_url(project, change_number),
+            current_patchset=rev_data.get("_number", 0),
         )
 
         # Get commit message

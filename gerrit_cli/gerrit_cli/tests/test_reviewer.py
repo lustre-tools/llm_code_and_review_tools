@@ -239,6 +239,30 @@ class TestCodeReviewer:
         assert result.files[0].path == "test.py"
 
     @patch("gerrit_cli.reviewer.GerritCommentsClient")
+    def test_get_review_data_current_patchset(self, mock_client_class):
+        """change_info names the current patchset, not 0 (fb-d2f8e06d0436)."""
+        mock_client = MagicMock()
+        mock_client.format_change_url.return_value = "https://example.com/123"
+        mock_client.rest.get.side_effect = [
+            {
+                "id": "test~123",
+                "project": "test",
+                "current_revision": "abc123",
+                "revisions": {"abc123": {"_number": 3, "commit": {}}},
+            },
+            {},
+        ]
+        mock_client.get_text.side_effect = Exception("no /patch")
+        mock_client_class.return_value = mock_client
+        mock_client_class.parse_gerrit_url.return_value = (
+            "https://example.com", 123)
+
+        result = CodeReviewer().get_review_data("https://example.com/123")
+
+        assert result.change_info.current_patchset == 3
+        assert result.change_info.to_dict()["current_patchset"] == 3
+
+    @patch("gerrit_cli.reviewer.GerritCommentsClient")
     def test_post_review_success(self, mock_client_class):
         """Test posting a review."""
         mock_client = MagicMock()
