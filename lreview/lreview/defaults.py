@@ -23,6 +23,11 @@ DEFAULT_LEAN = True
 DEFAULT_PRELOAD = True
 DEFAULT_BACKPORT = True
 
+# Agents whose full-mode reviews run the lenses unless --no-lenses.
+# Measured on claude only so far; codex, agy and the rest still need
+# their own bench runs.
+DEFAULT_LENS_AGENTS = ("claude",)
+
 # Placeholder <model> is replaced with the model that ran the review.
 DEFAULT_PREFIX = "[AI review - <model>]"
 

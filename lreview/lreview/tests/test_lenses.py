@@ -316,16 +316,84 @@ class TestCli:
 
     def test_lens_options_need_lenses(self, capsys):
         from lreview.cli import check_lenses
-        assert not check_lenses(self._args("--lens-effort", "high"))
+        assert not check_lenses(self._args("--no-lenses",
+                                           "--lens-effort", "high"))
         assert "go with --lenses" in capsys.readouterr().out
+        assert not check_lenses(self._args("--agent", "codex",
+                                           "--lens-model", "x"))
+        assert "go with --lenses" in capsys.readouterr().out
+        assert check_lenses(self._args("--lens-effort", "high"))
 
     def test_lens_effort_defaults_to_medium_for_claude_only(self):
         from lreview.cli import lens_effort
-        assert lens_effort(self._args("--lenses")) == "medium"
+        assert lens_effort(self._args()) == "medium"
         assert lens_effort(self._args("--lenses", "--lens-effort",
                                       "high")) == "high"
         assert lens_effort(self._args("--lenses", "--agent", "agy")) is None
-        assert lens_effort(self._args()) is None
+        assert lens_effort(self._args("--no-lenses")) is None
+
+
+class TestDefault:
+    """Without --lenses or --no-lenses: on for claude full-mode reviews,
+    off for everything else."""
+
+    @pytest.fixture(autouse=True)
+    def _no_user_settings(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("LREVIEW_CONFIG", str(tmp_path / "none.toml"))
+        monkeypatch.delenv("LREVIEW_LENSES", raising=False)
+        monkeypatch.delenv("LREVIEW_AGENT", raising=False)
+
+    def _settled(self, *argv):
+        from lreview.cli import build_parser, check_lenses
+        args = build_parser().parse_args(list(argv))
+        assert check_lenses(args)
+        return args.lenses
+
+    def test_on_for_claude(self):
+        assert self._settled("run", "1") is True
+        assert self._settled("run", "1", "--agent", "claude") is True
+        assert self._settled("bench", "run") is True
+
+    def test_off_for_the_other_agents(self):
+        from lreview.agents import AGENTS
+        from lreview.defaults import DEFAULT_LENS_AGENTS
+        for agent in sorted(set(AGENTS) - set(DEFAULT_LENS_AGENTS)):
+            assert self._settled("run", "1", "--agent", agent) is False
+
+    def test_off_where_lenses_do_not_apply(self):
+        assert self._settled("run", "1", "--mode", "light") is False
+        assert self._settled(
+            "run", "--github",
+            "https://github.com/acme/widget/pull/7") is False
+
+    def test_no_lenses(self):
+        assert self._settled("run", "1", "--no-lenses") is False
+        assert self._settled("bench", "run", "--no-lenses") is False
+
+    def test_lenses_still_turns_them_on_for_agy(self):
+        assert self._settled("run", "1", "--agent", "agy",
+                             "--lenses") is True
+
+    def test_config_file_can_turn_them_off(self, tmp_path, monkeypatch):
+        cfg = tmp_path / "c.toml"
+        cfg.write_text("[run]\nlenses = false\n")
+        monkeypatch.setenv("LREVIEW_CONFIG", str(cfg))
+        assert self._settled("run", "1") is False
+        assert self._settled("run", "1", "--lenses") is True
+
+    def test_environment_turns_them_off(self, monkeypatch):
+        monkeypatch.setenv("LREVIEW_LENSES", "0")
+        assert self._settled("run", "1") is False
+        monkeypatch.setenv("LREVIEW_LENSES", "1")
+        assert self._settled("run", "1", "--agent", "agy") is True
+
+    def test_environment_outranks_the_config_file(self, tmp_path,
+                                                  monkeypatch):
+        cfg = tmp_path / "c.toml"
+        cfg.write_text("lenses = false\n")
+        monkeypatch.setenv("LREVIEW_CONFIG", str(cfg))
+        monkeypatch.setenv("LREVIEW_LENSES", "yes")
+        assert self._settled("run", "1") is True
 
     def test_bench_label_says_lenses(self):
         from lreview.bench import default_label
