@@ -2268,3 +2268,89 @@ class TestRefusalFallback:
     def test_no_fallback_agent_no_rerun(self, tmp_path, monkeypatch):
         result, calls = self._run(tmp_path, monkeypatch, self.REFUSED)
         assert len(calls) == 1
+
+
+# A codex that is a lens when its prompt says so (writes its LENS file,
+# or fails for the lens in STUB_FAIL_LENS), else the reviewer, which
+# notes the LENS files it found.
+STUB_CODEX_LENSES = """#!/bin/bash
+for last; do :; done
+if [ "$last" = "-" ]; then prompt=$(cat); else prompt=$last; fi
+if [ -n "$STUB_ARGS_LOG" ]; then printf '%s\\n' "$@" -- >> "$STUB_ARGS_LOG"; fi
+lens=$(printf '%s\\n' "$prompt" | sed -n 's/^    Lens: //p')
+if [ -n "$lens" ]; then
+    out=$(printf '%s\\n' "$prompt" | sed -n 's/^    Output directory: //p')
+    if [ "$lens" = "$STUB_FAIL_LENS" ]; then echo "lens broke"; exit 1; fi
+    printf '{"lens":"%s","candidates":[]}' "$lens" > "$out/LENS-$lens.json"
+    echo '{"type":"turn.completed","usage":{"input_tokens":100,"output_tokens":10}}'
+    exit 0
+fi
+ls review-context > seen-lenses.txt
+printf '{"author":"a","sha":"s","subject":"t","issues-found":0,\\
+"issue-severity-score":"none","issue-severity-explanation":"e"}' \\
+    > review-metadata.json
+echo '{"type":"turn.completed","usage":{"input_tokens":1000,"output_tokens":100}}'
+"""
+
+
+class TestLreviewRunsTheLenses:
+    """codex and the other agents without subagents: lreview runs the
+    five lenses before the reviewer, in its worktree."""
+
+    @pytest.fixture
+    def stub_codex(self, tmp_path, monkeypatch):
+        bin_dir = tmp_path / "bin"
+        bin_dir.mkdir()
+        stub = bin_dir / "codex"
+        stub.write_text(STUB_CODEX_LENSES)
+        stub.chmod(0o755)
+        monkeypatch.setenv("PATH",
+                           f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+        return stub
+
+    def _run(self, repo, tmp_path, **kwargs):
+        sha = _git(repo, "rev-parse", "HEAD")
+        config = _config(repo, tmp_path, agent="codex", lenses=True,
+                         keep_worktrees=True, **kwargs)
+        return run_batch(config, [_change(901, sha)])[0]
+
+    def test_reviewer_reads_what_the_lenses_wrote(self, repo, tmp_path,
+                                                  stub_codex, monkeypatch):
+        args_log = tmp_path / "args.log"
+        monkeypatch.setenv("STUB_ARGS_LOG", str(args_log))
+        result = self._run(repo, tmp_path, lens_effort="medium")
+        assert result.status == STATUS_CLEAN, result.error
+        wt = next((tmp_path / "worktrees").glob("*901*"))
+        assert (wt / "seen-lenses.txt").read_text().split() == [
+            f"LENS-{lens}.json" for lens in sorted(
+                ("concurrency", "lifecycle", "data", "semantics", "build"))]
+        # Five lenses at 110 tokens each, and the reviewer's 1100.
+        assert result.tokens == 5 * 110 + 1100
+        runs = _invocations(args_log)
+        assert len(runs) == 6
+        assert all('model_reasoning_effort="medium"' in r for r in runs[:5])
+        assert 'model_reasoning_effort="medium"' not in runs[5]
+        logs = sorted(p.name.split(".")[-2] for p in
+                      (tmp_path / "results").glob("kreview-901*.lens-*.jsonl"))
+        assert logs == sorted(f"lens-{lens}" for lens in
+                              ("concurrency", "lifecycle", "data",
+                               "semantics", "build"))
+
+    def test_a_failed_lens_does_not_stop_the_review(self, repo, tmp_path,
+                                                    stub_codex, monkeypatch):
+        monkeypatch.setenv("STUB_FAIL_LENS", "data")
+        result = self._run(repo, tmp_path)
+        assert result.status == STATUS_CLEAN, result.error
+        wt = next((tmp_path / "worktrees").glob("*901*"))
+        assert "LENS-data.json" not in (wt / "seen-lenses.txt").read_text()
+        assert result.tokens == 4 * 110 + 1100
+
+    def test_no_lenses_runs_the_reviewer_alone(self, repo, tmp_path,
+                                               stub_codex, monkeypatch):
+        args_log = tmp_path / "args.log"
+        monkeypatch.setenv("STUB_ARGS_LOG", str(args_log))
+        sha = _git(repo, "rev-parse", "HEAD")
+        config = _config(repo, tmp_path, agent="codex")
+        result = run_batch(config, [_change(902, sha)])[0]
+        assert result.status == STATUS_CLEAN, result.error
+        assert len(_invocations(args_log)) == 1

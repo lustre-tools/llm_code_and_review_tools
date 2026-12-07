@@ -218,15 +218,17 @@ nothing. See `lreview/README.md`.
 the review-core deep dive (much cheaper; artifacts `-light`-suffixed
 so the modes never overwrite each other).
 
-Lens reviews are the default for claude in full mode: five lens
-subagents (concurrency, lifecycle, data, semantics, build) whose
-candidates the reviewer verifies. More bugs in one run than two or three
+Lens reviews are the default for every agent in full mode: five lenses
+(concurrency, lifecycle, data, semantics, build) whose candidates the
+reviewer verifies. More bugs in one run than two or three
 ordinary runs, at about 2x the cost (`--lens-effort medium`, the default;
 `high` costs twice as much again and found no more). `--no-lenses`
 (config `lenses = false`, `LREVIEW_LENSES=0`) gives an ordinary review.
-Other agents run without lenses unless `--lenses` is given (agy only);
-`DEFAULT_LENS_AGENTS` in `lreview/defaults.py` lists the agents that get
-them by default. See `lreview/docs/lens-review-evaluation.md`.
+claude and agy start them as subagents; for codex, cursor, auggie,
+gemini and opencode lreview runs the five lenses itself, as runs of the
+same agent, before the reviewer starts (`run_lenses` in
+`lreview/runner.py`). Only claude is benchmarked. See
+`lreview/docs/lens-review-evaluation.md`.
 
 `--validate` adds a phase after each review. One claude validator
 for each change builds the tree on ltvm VMs. It writes a reproducer

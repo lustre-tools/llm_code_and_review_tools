@@ -1,4 +1,4 @@
-"""Lens reviews (--lenses): five lens subagents feed the reviewer.
+"""Lens reviews (--lenses): five lenses feed the reviewer.
 
 After categorising the change, the reviewer starts five subagents at
 once, one per class of bug (lens.md). Each digs into its class across
@@ -8,9 +8,12 @@ protocol's own Task 2/3 and reports as usual. On lreview bench this
 found more known bugs in one run than two or three ordinary runs
 together, at the same precision (docs/lens-review-evaluation.md).
 
-The lenses run as the custom agent type "lens", defined per review with
-claude's --agents, so their model and effort are set here, apart from
-the reviewer's.
+On claude the lenses run as the custom agent type "lens", defined per
+review with --agents, so their model and effort are set here, apart from
+the reviewer's; agy loads the same agent from a file in the worktree.
+The other agents have no subagent lreview can define, so lreview runs
+the five lenses itself, as headless runs of the same agent before the
+reviewer starts, and the reviewer reads what they wrote.
 """
 
 import json
@@ -22,7 +25,9 @@ LENS_PROMPT_PATH = Path(__file__).resolve().parent / "lens.md"
 # TASK 1D says "five": keep them in step.
 LENSES = ("concurrency", "lifecycle", "data", "semantics", "build")
 LENS_AGENT = "lens"
-LENS_AGENTS = ("claude", "agy")
+# The agents that start the lenses themselves, as subagents; lreview
+# runs them for every other agent (run_lenses in runner.py).
+NATIVE_LENS_AGENTS = ("claude", "agy")
 # What a lens runs with: it reads code and writes its LENS file.
 LENS_TOOLS = ("Bash", "Read", "Write", "Grep", "Glob")
 # agy custom subagent frontmatter accepts only these four model tiers;
@@ -90,12 +95,12 @@ def validate_lens_options(agent: str, mode: str,
                           lens_effort: Optional[str] = None) -> Optional[str]:
     """Return an error string if a --lenses combination is unsupported,
     else None."""
-    if agent not in LENS_AGENTS or mode != "full":
-        return "--lenses needs the claude or agy agent and --mode full"
+    if mode != "full":
+        return "--lenses needs --mode full"
     if agent == "agy":
         if lens_effort:
-            return ("--lens-effort is claude-only "
-                    "(agy subagents inherit the review's effort)")
+            return ("--lens-effort does not apply to agy "
+                    "(its subagents take the review's effort)")
         if lens_model and lens_model not in AGY_SUBAGENT_MODELS:
             return (f"--lens-model for agy must be one of "
                     f"{', '.join(AGY_SUBAGENT_MODELS)}, got {lens_model!r}")
@@ -137,6 +142,21 @@ analysis.
 
 """
         skip_line = "\nIf the invoke_subagent tool is not available, skip this task.\n\n"
+    elif agent not in NATIVE_LENS_AGENTS:
+        head = f"""### TASK 1D: Specialist lenses (already run)
+
+One reviewer carrying every check through every change misses bugs that a
+focused pass finds.  Before this review started, lreview ran five
+specialist reviewers over this commit, one per lens: {names}.  Each
+wrote every candidate it could not rule out to
+`./{LENS_OUTPUT_DIR}/LENS-<lens>.json`.  After TASK 1C, read every
+`./{LENS_OUTPUT_DIR}/LENS-*.json`.  A lens whose file is missing or
+unreadable did not finish: say which in your summary and go on.  A lens
+candidate is not evidence by itself and a lens's silence proves nothing;
+still do your own Task 2 analysis.
+
+"""
+        skip_line = "\n"
     else:
         head = f"""### TASK 1D: Specialist lenses (mandatory when the Agent tool is available)
 
@@ -209,6 +229,26 @@ def lens_prompt(commit_diff: Optional[str] = None) -> str:
         text += ("\n\n## The commit under review (`git show HEAD`)\n\n"
                  "```\n" + commit_diff + "\n```\n")
     return text
+
+
+def external_lens_prompt(lens: str, prompts_dir: Path, worktree: Path,
+                         diff: Optional[str] = None) -> str:
+    """The whole prompt of a lens lreview runs itself: the lens agent's
+    instructions, then the task the reviewer would have given it.  No
+    reviewer has listed the changed functions yet, so the lens takes
+    every function the diff touches."""
+    return (lens_prompt(diff) + f"""
+
+## Your task
+
+    Lens: {lens}
+    Prompt directory: {prompts_dir}
+    Commit: HEAD of the repository in {worktree}
+    Output directory: {worktree}/{LENS_OUTPUT_DIR}
+    Changed functions and CHANGE categories: none given (the lead
+    reviewer has not started); take every function the diff adds,
+    removes or changes, and decide each one's CHANGE category yourself.
+""")
 
 
 def commit_diff(worktree: Optional[Path]) -> Optional[str]:

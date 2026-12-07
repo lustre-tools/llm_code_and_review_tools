@@ -22,9 +22,12 @@ them as found by no run, which they were.
 Which bug each variant found, run by run, is in
 `lens-review-benchmark-results.md`.
 
-Lens reviews are the default for the claude agent since 2026-12
-(`--no-lenses` for an ordinary review). The other agents keep ordinary
-reviews until they have bench runs of their own.
+Lens reviews are the default for every agent since 2026-12
+(`--no-lenses` for an ordinary review). Everything below was measured on
+claude. The other agents have no bench runs with lenses yet; codex,
+cursor, auggie, gemini and opencode also run them differently (lreview
+starts the five lenses before the reviewer, rather than the reviewer
+starting them as subagents after TASK 1C).
 
 ## Summary
 

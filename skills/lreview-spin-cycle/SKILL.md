@@ -161,21 +161,23 @@ so `lreview agents` decides which second opinion is ready.
 Results go to `$LREVIEW_RESULTS_DIR`, which the run sets to its own
 tmp.
 
-## Lens reviews (the default on claude)
+## Lens reviews (the default)
 
-A claude review in full mode is a lens review unless you pass
-`--no-lenses`: the reviewer starts five subagents, one per class of bug
-(concurrency, lifecycle, data, semantics, build), and verifies everything
-they find. On the benchmark one lens review found more known bugs than
+A full-mode review is a lens review unless you pass `--no-lenses`,
+whatever the agent. On claude the reviewer starts five subagents, one
+per class of bug (concurrency, lifecycle, data, semantics, build), and
+verifies everything they find. On the benchmark one lens review found more known bugs than
 three plain rounds together, at about 2x the cost of a plain round
 with the default medium-effort lenses (`--lens-effort high` costs twice
 as much again and found no more; `lreview/docs/lens-review-evaluation.md`).
 
-So every round of the cycle above is a lens review on claude; do not
-add `--lenses`. Pass `--no-lenses` only when the user asks for a plain
-review. Light rounds (`--mode light`) and the other backends (the second
-opinion) run without lenses: they have not been benchmarked with them
-yet. agy can run them with an explicit `--lenses`.
+So every full round of the cycle above, the second opinion included,
+is a lens review; do not add `--lenses`. Pass `--no-lenses` only when
+the user asks for a plain review. Light rounds (`--mode light`) run
+without lenses. On codex, cursor and the other backends lreview runs
+the five lenses itself before the reviewer starts, so a second-opinion
+round takes longer than it used to; only claude has been benchmarked
+with lenses.
 
 ## The comment-bloat trap
 
