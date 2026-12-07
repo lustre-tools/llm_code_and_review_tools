@@ -362,8 +362,7 @@ class TestExternalLenses:
     """Agents with no subagent lreview can define: lreview runs the
     lenses and the reviewer reads what they wrote."""
 
-    @pytest.mark.parametrize("agent", ["codex", "cursor", "auggie",
-                                       "gemini", "opencode"])
+    @pytest.mark.parametrize("agent", ["auggie", "gemini", "opencode"])
     def test_task_says_the_lenses_already_ran(self, tmp_path, agent):
         text = review_prompt(_config(tmp_path, agent=agent, lenses=True))
         assert "### TASK 1D: Specialist lenses (already run)" in text
@@ -371,11 +370,37 @@ class TestExternalLenses:
         assert "./review-context/LENS-*.json" in text
         assert "LENS DISPOSITIONS" in text
 
+    @pytest.mark.parametrize("agent", ["codex", "cursor"])
+    def test_task_stops_the_reviewer_for_the_lenses(self, tmp_path, agent):
+        from lreview.lenses import WAIT_LINE
+        text = review_prompt(_config(tmp_path, agent=agent, lenses=True))
+        assert "(lreview runs them while you wait)" in text
+        assert "./review-context/CHANGES.md" in text
+        assert f"`{WAIT_LINE}`" in text
+        assert "LENS DISPOSITIONS" in text
+        assert "Agent tool" not in text and "invoke_subagent" not in text
+
     def test_preloaded_protocol_carries_it(self, tmp_path):
         config = _config(tmp_path, agent="codex", lenses=True, preload=True)
         text = preload_file(config).read_text()
-        assert "(already run)" in text
+        assert "(lreview runs them while you wait)" in text
         assert text.index("TASK 1D") < text.index(TASK_2_HEADING)
+
+    def test_lens_prompt_carries_the_reviewers_list(self, tmp_path):
+        from lreview.lenses import external_lens_prompt
+        text = external_lens_prompt("data", tmp_path / "p", tmp_path / "wt",
+                                    None, "foo(): fix\nbar(): refactor\n")
+        assert "the lead reviewer's list" in text
+        assert "        foo(): fix\n        bar(): refactor\n" in text
+        assert "none given" not in text
+
+    def test_codex_resume_command(self):
+        from lreview.agents import get_agent
+        cmd = get_agent("codex").build_cmd("gpt-5.5", "high", [], "GO",
+                                           resume="thread-1", lean=True)
+        assert cmd[:4] == ["codex", "exec", "resume", "--json"]
+        assert cmd[-2:] == ["thread-1", "GO"]
+        assert cmd[cmd.index("-m") + 1] == "gpt-5.5"
 
     def test_reviewer_gets_no_lens_agent(self, tmp_path):
         cmd = build_agent_cmd(_config(tmp_path, agent="codex", lenses=True))

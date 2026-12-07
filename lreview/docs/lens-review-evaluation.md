@@ -24,10 +24,11 @@ Which bug each variant found, run by run, is in
 
 Lens reviews are the default for every agent since 2026-12
 (`--no-lenses` for an ordinary review). Everything below was measured on
-claude. The other agents have no bench runs with lenses yet; codex,
-cursor, auggie, gemini and opencode also run them differently (lreview
-starts the five lenses before the reviewer, rather than the reviewer
-starting them as subagents after TASK 1C).
+claude. The other agents have no bench runs with lenses yet. On codex
+and cursor lreview runs the lenses between TASK 1C and Task 2, the same
+order as here, by stopping and resuming the reviewer. On auggie, gemini
+and opencode it runs them before the reviewer starts, without the
+reviewer's list of changed functions.
 
 ## Summary
 

@@ -224,10 +224,12 @@ reviewer verifies. More bugs in one run than two or three
 ordinary runs, at about 2x the cost (`--lens-effort medium`, the default;
 `high` costs twice as much again and found no more). `--no-lenses`
 (config `lenses = false`, `LREVIEW_LENSES=0`) gives an ordinary review.
-claude and agy start them as subagents; for codex, cursor, auggie,
-gemini and opencode lreview runs the five lenses itself, as runs of the
-same agent, before the reviewer starts (`run_lenses` in
-`lreview/runner.py`). Only claude is benchmarked. See
+claude and agy start them as subagents. For the other agents lreview
+runs the five lenses itself, as runs of the same agent (`run_lenses` in
+`lreview/runner.py`): codex and cursor stop after TASK 1C and are
+resumed once the lenses have run on their list; auggie, gemini and
+opencode get the lenses before the reviewer starts. Only claude is
+benchmarked. See
 `lreview/docs/lens-review-evaluation.md`.
 
 `--validate` adds a phase after each review. One claude validator

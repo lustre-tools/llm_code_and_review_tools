@@ -422,19 +422,28 @@ and found no more. `docs/lens-review-evaluation.md` has the measurements and
   `stream-json` `result.usage` reports parent tokens only (subagent token
   usage is not included in the stream total).
 - On codex, cursor, auggie, gemini and opencode, lreview runs the five
-  lenses itself before the reviewer starts: five headless runs of the
-  same agent at once, in the review's worktree, each given `lens.md`,
-  the commit's diff (up to 60K characters) and its lens. Each writes its
-  `review-context/LENS-<lens>.json`, and TASK 1D tells the reviewer to
-  read them after TASK 1C. Their model is `--lens-model` (default the
-  review's) and their effort `--lens-effort` (default `medium` on codex,
-  the agent's own elsewhere). The lenses get at most half the review's
-  `--timeout`; one that fails or runs out of time leaves no file, and
-  the reviewer goes on without it. Their logs sit beside the review's
-  (`kreview-<change>-<run>.lens-<lens>.jsonl`), and their tokens and
-  cost count in the review's. Unlike the subagents, these lenses do not
-  get the reviewer's list of changed functions: each takes every
-  function the diff touches.
+  lenses itself: five headless runs of the same agent at once, in the
+  review's worktree, each given `lens.md`, the commit's diff (up to 60K
+  characters) and its lens, and each writing its
+  `review-context/LENS-<lens>.json`.
+  - codex and cursor keep claude's order. TASK 1D has the reviewer write
+    its TASK 1C list to `review-context/CHANGES.md` and stop; lreview
+    runs the lenses with that list, then resumes the reviewer's session
+    (`codex exec resume`, cursor `--resume`) to settle what they found
+    and go on with Task 2. A reviewer that does not stop has done an
+    ordinary review, and that is what lreview reports.
+  - auggie, gemini and opencode cannot be resumed by session id, so
+    their lenses run before the reviewer starts, without its list: each
+    takes every function the diff touches.
+
+  Their model is `--lens-model` (default the review's) and their effort
+  `--lens-effort` (default `medium` on codex, the agent's own
+  elsewhere). The lenses get at most half the review's `--timeout`; one
+  that fails or runs out of time leaves no file, and the reviewer goes
+  on without it. The logs sit beside the review's
+  (`kreview-<change>-<run>.lens-<lens>.jsonl`, and
+  `.before-lenses.jsonl` for the reviewer's run up to TASK 1C), and
+  all of their tokens and cost count in the review's.
 - The reviewer settles every lens candidate: it drops one only with the
   code that prevents the bug, checks "pre-existing" against the parent
   commit, reports what it cannot settle as a `(minor)` question, and also

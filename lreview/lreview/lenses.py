@@ -12,8 +12,12 @@ On claude the lenses run as the custom agent type "lens", defined per
 review with --agents, so their model and effort are set here, apart from
 the reviewer's; agy loads the same agent from a file in the worktree.
 The other agents have no subagent lreview can define, so lreview runs
-the five lenses itself, as headless runs of the same agent before the
-reviewer starts, and the reviewer reads what they wrote.
+the five lenses itself, as headless runs of the same agent.  On codex
+and cursor, which lreview can resume, the reviewer stops after TASK 1C
+and writes its list of changed functions; lreview runs the lenses with
+that list and then resumes the reviewer, the same order as on claude.
+auggie, gemini and opencode cannot be resumed by session, so their
+lenses run before the reviewer starts, without a list.
 """
 
 import json
@@ -28,6 +32,17 @@ LENS_AGENT = "lens"
 # The agents that start the lenses themselves, as subagents; lreview
 # runs them for every other agent (run_lenses in runner.py).
 NATIVE_LENS_AGENTS = ("claude", "agy")
+# The agents whose reviewer lreview stops after TASK 1C and resumes
+# once the lenses have run on its list (RESUME_AFTER_LENSES).
+RESUME_LENS_AGENTS = ("codex", "cursor")
+# Where that reviewer writes its TASK 1C list for the lenses.
+CHANGES_NAME = "CHANGES.md"
+WAIT_LINE = "WAITING FOR LENSES"
+RESUME_AFTER_LENSES = (
+    "The five lenses have finished.  Continue the review from TASK 1D: "
+    "read every ./review-context/LENS-*.json and settle each candidate "
+    "as TASK 1D says, then carry on with Task 2 and the rest of the "
+    "protocol, and write the output files as the first message asked.")
 # What a lens runs with: it reads code and writes its LENS file.
 LENS_TOOLS = ("Bash", "Read", "Write", "Grep", "Glob")
 # agy custom subagent frontmatter accepts only these four model tiers;
@@ -142,6 +157,26 @@ analysis.
 
 """
         skip_line = "\nIf the invoke_subagent tool is not available, skip this task.\n\n"
+    elif agent in RESUME_LENS_AGENTS:
+        head = f"""### TASK 1D: Specialist lenses (lreview runs them while you wait)
+
+One reviewer carrying every check through every change misses bugs that a
+focused pass finds.  Do this for every change, however small: the size of
+a change says little about its bugs.  After TASK 1C, write your TASK 1C
+list (the changed functions and their CHANGE categories) to
+`./{LENS_OUTPUT_DIR}/{CHANGES_NAME}`, then end your turn at once with the
+single line `{WAIT_LINE}`.  Do not start Task 2 and write no other
+output file yet.  lreview then runs five specialist reviewers over this
+commit, one per lens: {names}, each given your list, and resumes this
+conversation when they have finished.  Each writes every candidate it
+could not rule out to `./{LENS_OUTPUT_DIR}/LENS-<lens>.json`.  When you
+are resumed, read every `./{LENS_OUTPUT_DIR}/LENS-*.json`.  A lens whose
+file is missing or unreadable did not finish: say which in your summary
+and go on.  A lens candidate is not evidence by itself and a lens's
+silence proves nothing; still do your own Task 2 analysis.
+
+"""
+        skip_line = "\n"
     elif agent not in NATIVE_LENS_AGENTS:
         head = f"""### TASK 1D: Specialist lenses (already run)
 
@@ -232,11 +267,22 @@ def lens_prompt(commit_diff: Optional[str] = None) -> str:
 
 
 def external_lens_prompt(lens: str, prompts_dir: Path, worktree: Path,
-                         diff: Optional[str] = None) -> str:
+                         diff: Optional[str] = None,
+                         changes: Optional[str] = None) -> str:
     """The whole prompt of a lens lreview runs itself: the lens agent's
-    instructions, then the task the reviewer would have given it.  No
-    reviewer has listed the changed functions yet, so the lens takes
+    instructions, then the task the reviewer gives a lens subagent.
+    changes is the reviewer's TASK 1C list; without one the lens takes
     every function the diff touches."""
+    if changes and changes.strip():
+        listed = ("Changed functions and CHANGE categories (the lead "
+                  "reviewer's list):\n\n"
+                  + "".join(f"        {line}\n"
+                            for line in changes.strip().splitlines()))
+    else:
+        listed = ("Changed functions and CHANGE categories: none given; "
+                  "take every function the diff adds,\n    removes or "
+                  "changes, and decide each one's CHANGE category "
+                  "yourself.\n")
     return (lens_prompt(diff) + f"""
 
 ## Your task
@@ -245,10 +291,7 @@ def external_lens_prompt(lens: str, prompts_dir: Path, worktree: Path,
     Prompt directory: {prompts_dir}
     Commit: HEAD of the repository in {worktree}
     Output directory: {worktree}/{LENS_OUTPUT_DIR}
-    Changed functions and CHANGE categories: none given (the lead
-    reviewer has not started); take every function the diff adds,
-    removes or changes, and decide each one's CHANGE category yourself.
-""")
+    """ + listed)
 
 
 def commit_diff(worktree: Optional[Path]) -> Optional[str]:
@@ -318,7 +361,10 @@ def write_agy_lens_agent(worktree: Path, model: Optional[str] = None,
 
 
 def lens_files(repo_dir: Path) -> list:
-    return sorted((repo_dir / LENS_OUTPUT_DIR).glob("LENS-*.json"))
+    """The lenses' files, and the reviewer's list for them."""
+    out = repo_dir / LENS_OUTPUT_DIR
+    return sorted(out.glob("LENS-*.json")) + (
+        [out / CHANGES_NAME] if (out / CHANGES_NAME).is_file() else [])
 
 
 def record_preexisting(path: Path, results_dir: Path, slug: str,

@@ -175,9 +175,9 @@ So every full round of the cycle above, the second opinion included,
 is a lens review; do not add `--lenses`. Pass `--no-lenses` only when
 the user asks for a plain review. Light rounds (`--mode light`) run
 without lenses. On codex, cursor and the other backends lreview runs
-the five lenses itself before the reviewer starts, so a second-opinion
-round takes longer than it used to; only claude has been benchmarked
-with lenses.
+the five lenses itself, so a second-opinion round takes about as long
+as a claude lens round, longer than it used to; only claude has been
+benchmarked with lenses.
 
 ## The comment-bloat trap
 
