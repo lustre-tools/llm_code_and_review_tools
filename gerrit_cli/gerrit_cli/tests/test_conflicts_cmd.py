@@ -684,7 +684,7 @@ def test_a_candidate_the_engine_skips_is_listed_in_skipped(setup):
     _git(gerrit.path, "update-ref", "refs/changes/00/200/1", merge)
     rest.add(200, [Patch(200, 1, merge)], ["a.c"], labels=READY)
     out = run(client, local)
-    assert out["skipped"] == [{"cn": 200, "reason": "merge commit"}]
+    assert out["skipped"] == [{"cn": 200, "reason": "merge: never lands"}]
     assert out["conflicts"] == [] and out["clean"] == [] and out["errors"] == []
     assert out["already_conflicting"] == []
 

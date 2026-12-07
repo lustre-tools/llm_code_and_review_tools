@@ -19,6 +19,15 @@ changes it stands on. Every pick is `git merge-tree --merge-base=<parent>
    When the change lands that way, the cause is the parent's new
    patchset ("parent"); when it fails both ways, or the older patchset
    does not land itself, it is the branch.
+   A change on a merge change (a merge commit uploaded so a change can
+   be built on two series; it never lands itself) lands the way its
+   series do: the in-flight changes under each merge parent are picked
+   one series after the other, then the change's own diff (base: the
+   merge commit). Merge parents already on the branch drop out. When
+   every series lands alone but not after the one before it, the
+   series conflict with each other ("merge_conflict"). A merge of three
+   or more parents (an octopus test build) is not followed: a change on
+   one is tried with its own diff alone.
 2. Against <branch>-next (master-next: the patches queued to land, on
    top of the branch tip), when it exists: each change that applies on
    the branch and is not queued itself lands the same way on the
@@ -77,6 +86,12 @@ _COMMIT_ENV = {
 _PLAIN_DIFF = ("-c", "core.quotePath=false", "-c", "diff.interHunkContext=0",
                "diff-tree", "-r", "-p", "-U0", "--no-renames", "--no-color",
                "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/")
+
+
+# a merge change never lands; a commit with more parents is an octopus
+# test build, whose parents are not followed
+MERGE_REASON = "merge: never lands"
+OCTOPUS = 3
 
 
 class ConflictCheckError(Exception):
@@ -454,8 +469,13 @@ class _State:
     base: dict[int, str] = field(default_factory=dict)       # parent commit
     off_branch: dict[int, dict[str, Any]] = field(default_factory=dict)
     under: dict[int, int] = field(default_factory=dict)      # in-flight change below
+    # a change on a merge: the series tops it lands after, in order
+    below: dict[int, list[int]] = field(default_factory=dict)
+    merge: dict[int, dict[str, Any]] = field(default_factory=dict)  # its on_merge
+    merge_of: dict[int, list[str]] = field(default_factory=dict)    # its merge's parents
     results: dict[int, dict[str, Any]] = field(default_factory=dict)
     applied: dict[int, str] = field(default_factory=dict)    # stack on the tip
+    onto: dict[int, str] = field(default_factory=dict)       # what it was picked onto
     stack: dict[int, list[int]] = field(default_factory=dict)  # bottom-up, incl. self
 
 
@@ -520,6 +540,7 @@ def check_conflicts(
             next_tip = None
         _link(repo, st, missing, owners)
         _off_branch(repo, st, tip, owners, lookup)
+        _stacks(st)
         _check_tip(repo, st, tip, workers)
         pairs, tried, errors = [], 0, 0
         focus_pairs: list[dict[str, Any]] = []
@@ -537,9 +558,12 @@ def check_conflicts(
     for cn, res in st.results.items():
         if cn in st.under:
             res["under"] = st.under[cn]
-        bottom = st.stack[cn][0] if st.stack.get(cn) else cn
-        if bottom in st.off_branch:
-            res["base"] = st.off_branch[bottom]
+        if cn in st.merge:
+            res["on_merge"] = st.merge[cn]
+        # the bottom, or a change on a merge with a parent off the branch
+        off = next((z for z in st.stack.get(cn) or [cn] if z in st.off_branch), None)
+        if off is not None:
+            res["base"] = st.off_branch[off]
     summary = defaultdict(int)
     for res in st.results.values():
         summary[res["status"]] += 1
@@ -569,9 +593,11 @@ def check_conflicts(
 
 def _link(repo: Repo, st: _State, missing: set[str],
           owners: dict[str, tuple[int, str]]) -> None:
-    """Parent commit and in-flight change below each patch."""
+    """Parent commit and in-flight change below each patch. A merge
+    change is skipped; a change on one is linked by _off_branch."""
     present = [p.commit for p in st.patches.values() if p.commit not in missing]
     parents = repo.parents(present)
+    merges: set[int] = set()
     for cn, p in st.patches.items():
         if p.commit in missing:
             st.results[cn] = {"status": "error", "reason": "commit could not be fetched"}
@@ -579,56 +605,125 @@ def _link(repo: Repo, st: _State, missing: set[str],
         ps = [p.base] if p.base else parents.get(p.commit, [])
         if len(ps) != 1:
             st.results[cn] = {"status": "skipped",
-                              "reason": "merge commit" if ps else "root commit"}
+                              "reason": MERGE_REASON if ps else "root commit"}
+            merges.update([cn] if ps else [])
             continue
         st.base[cn] = ps[0]
-        below = owners.get(ps[0], (None, ""))[0]
-        if below is not None and below != cn and below in st.patches:
-            st.under[cn] = below
-    # Two changes each on an old patch set of the other: no order lands both.
-    for cn in list(st.under):
-        seen, cur = [], cn
-        while cur in st.under and cur not in seen:
-            seen.append(cur)
-            cur = st.under[cur]
-        if cur in seen:
-            for c in seen[seen.index(cur):]:
-                st.under.pop(c, None)
-                st.results[c] = {"status": "error", "reason": "circular dependency"}
-    for cn in st.patches:
-        chain, cur = [], cn
-        while cur is not None:
-            chain.append(cur)
-            cur = st.under.get(cur)
-        st.stack[cn] = chain[::-1]
-
-
-def _off_branch(repo: Repo, st: _State, tip: str, owners: dict[str, tuple[int, str]],
-                lookup: Callable[[list[str]], dict[str, tuple[int, str]]] | None) -> None:
-    """The bottom changes whose parent is not on the branch: what they
-    sit on instead. A merged change's old patchset counts as on the
-    branch; cherry-pick submit landed it under another commit."""
-    unknown: dict[str, list[int]] = defaultdict(list)
-    for cn, parent in st.base.items():
-        if cn in st.under or cn in st.results:
+    of_base = repo.parents(sorted(set(st.base.values())))
+    for cn, base in st.base.items():
+        if 2 <= len(of_base.get(base) or []) < OCTOPUS:
+            st.merge_of[cn] = of_base[base]
             continue
-        owner = owners.get(parent)
-        if owner is None or owner[0] == cn:
-            unknown[parent].append(cn)
+        below = owners.get(base, (None, ""))[0]
+        if below is not None and below != cn and below in st.patches and below not in merges:
+            st.under[cn] = below
+
+
+def _stacks(st: _State) -> None:
+    """Each patch's stack, bottom first: the stacks of what it lands
+    after, in order, each change once. Changes that stand on each other
+    (each on an old patch set of the other) are an error: no order
+    lands both."""
+    links = {cn: st.below.get(cn) or ([st.under[cn]] if cn in st.under else [])
+             for cn in st.patches}
+    state: dict[int, int] = {}  # 1 on the path, 2 done
+    for root in sorted(st.patches):
+        if root in state:
+            continue
+        path, todo = [root], [iter(links[root])]
+        state[root] = 1
+        while todo:
+            nxt = next(todo[-1], None)
+            if nxt is None:
+                state[path.pop()] = 2
+                todo.pop()
+            elif state.get(nxt) == 1:
+                for c in path[path.index(nxt):]:
+                    links[c] = []
+                    st.under.pop(c, None)
+                    st.below.pop(c, None)
+                    st.results[c] = {"status": "error", "reason": "circular dependency"}
+            elif nxt not in state and nxt in links:
+                state[nxt] = 1
+                path.append(nxt)
+                todo.append(iter(links[nxt]))
+    for root in sorted(st.patches):
+        todo = [root]
+        while todo:
+            cn = todo[-1]
+            if cn in st.stack:
+                todo.pop()
+                continue
+            wait = [b for b in links[cn] if b not in st.stack]
+            if wait:
+                todo.extend(wait)
+                continue
+            out: list[int] = []
+            for b in links[cn]:
+                out += [z for z in st.stack[b] if z not in out]
+            st.stack[cn] = out + [cn]
+            todo.pop()
+
+
+def _landed(repo: Repo, tip: str, commits: list[str], owners: dict[str, tuple[int, str]],
+            lookup: Callable[[list[str]], dict[str, tuple[int, str]]] | None,
+            ask: set[str], names: dict[str, tuple[int, str]],
+            ) -> dict[str, tuple[int, str] | None]:
+    """The owner of each commit not on the branch (None when no change
+    owns it); a commit on the branch, or of a merged change, is left
+    out. A merged change's old patchset counts as on the branch:
+    cherry-pick submit landed it under another commit. The commits in
+    `ask` are looked up whatever `owners` says; `names` gets the owners
+    the lookup found."""
+    out: dict[str, tuple[int, str] | None] = {}
+    unknown = []
+    for c in commits:
+        owner = owners.get(c)
+        if owner is None or c in ask:
+            unknown.append(c)
         elif owner[1] != "MERGED":
-            st.off_branch[cn] = {"cn": owner[0], "status": owner[1]}
-    for parent in [p for p in unknown if repo.is_ancestor(p, tip)]:
-        del unknown[parent]
+            out[c] = owner
+    unknown = [c for c in unknown if not repo.is_ancestor(c, tip)]
     found: dict[str, tuple[int, str]] = {}
     if unknown and lookup is not None:
         try:
             found = lookup(sorted(unknown))
         except Exception:  # the base stays "unknown"
             found = {}
-    for parent, cns in unknown.items():
-        owner = found.get(parent)
-        if owner is not None and owner[1] == "MERGED":
+    names.update(found)
+    for c in unknown:
+        owner = found.get(c)
+        if owner is None or owner[1] != "MERGED":
+            out[c] = owner
+    return out
+
+
+def _off_branch(repo: Repo, st: _State, tip: str, owners: dict[str, tuple[int, str]],
+                lookup: Callable[[list[str]], dict[str, tuple[int, str]]] | None) -> None:
+    """The bottom changes whose parent is not on the branch: what they
+    sit on instead. A change on a merge lands after the in-flight
+    changes under each of its parents; a parent neither in flight nor
+    landed is where it sits instead."""
+    bottoms: dict[str, list[int]] = defaultdict(list)
+    for cn, parent in st.base.items():
+        if cn in st.under or cn in st.results or cn in st.merge_of:
             continue
+        owner = owners.get(parent)
+        if owner is not None and owner[0] != cn and owner[1] != "MERGED":
+            st.off_branch[cn] = {"cn": owner[0], "status": owner[1]}
+        elif owner is None or owner[0] == cn:
+            bottoms[parent].append(cn)
+    for cn in [cn for cn in st.merge_of if repo.is_ancestor(st.base[cn], tip)]:
+        del st.merge_of[cn]
+    sides = {cn: _merge_sides(repo, st, owners, ps) for cn, ps in st.merge_of.items()}
+    rest = {c for ss in sides.values() for c, top in ss if top is None}
+    names: dict[str, tuple[int, str]] = {}
+    off = _landed(repo, tip, sorted(set(bottoms) | rest), owners, lookup,
+                  {p for p in bottoms if p in owners}, names)
+    for parent, cns in bottoms.items():
+        if parent not in off:
+            continue
+        owner = off[parent]
         for cn in cns:
             if owner is None:
                 st.off_branch[cn] = {"status": "unknown"}
@@ -636,6 +731,60 @@ def _off_branch(repo: Repo, st: _State, tip: str, owners: dict[str, tuple[int, s
                 st.off_branch[cn] = {"status": "own"}
             else:
                 st.off_branch[cn] = {"cn": owner[0], "status": owner[1]}
+    for cn, ss in sides.items():
+        merge = owners.get(st.base[cn])
+        entries, tops = [], []
+        for commit, top in ss:
+            if top is not None:
+                tops.append(top)
+                entries.append({"cn": top, "status": "in-flight"})
+                continue
+            owner = (owners.get(commit) or names.get(commit) or (None, ""))[0]
+            if commit not in off:
+                entries.append({"cn": owner, "status": "landed"})
+                continue
+            entries.append({"cn": owner, "status": "off-branch"})
+            o = off[commit]
+            st.off_branch.setdefault(cn, {"status": "unknown"} if o is None
+                                     else {"cn": o[0], "status": o[1]})
+        st.merge[cn] = {"cn": merge[0] if merge else None, "parents": entries}
+        if tops:
+            st.below[cn] = list(dict.fromkeys(tops))
+            st.under[cn] = st.below[cn][-1]
+
+
+def _merge_sides(repo: Repo, st: _State, owners: dict[str, tuple[int, str]],
+                 parents: list[str], depth: int = 0) -> list[tuple[str, int | None]]:
+    """(parent commit, the in-flight change owning it or None) for each
+    parent of a merge; a parent that is a merge itself stands for its
+    own parents."""
+    out: list[tuple[str, int | None]] = []
+    for c in parents:
+        owner = (owners.get(c) or (None, ""))[0]
+        if owner in st.patches and st.results.get(owner, {}).get("reason") != MERGE_REASON:
+            out.append((c, owner))
+            continue
+        more = repo.parents([c]).get(c) or [] if depth < 10 else []
+        if 2 <= len(more) < OCTOPUS:
+            out += _merge_sides(repo, st, owners, more, depth + 1)
+        else:
+            out.append((c, None))
+    return out
+
+
+def _split(stack_of: Callable[[int], list[int] | None], prefix: list[int]) -> int:
+    """How much of `prefix` (a stack without its top) is the stack of
+    one change, whose landing result can be reused: all of it, bar the
+    series a change on a merge adds above the first one."""
+    for k in range(len(prefix), 0, -1):
+        if stack_of(prefix[k - 1]) == prefix[:k]:
+            return k
+    return 0
+
+
+def _blocked_by(results: dict[int, dict[str, Any]], z: int) -> int:
+    res = results[z]
+    return res.get("by", z) if res["status"] == "blocked" else z
 
 
 def _check_tip(repo: Repo, st: _State, tip: str, workers: int) -> None:
@@ -651,30 +800,40 @@ def _check_tip(repo: Repo, st: _State, tip: str, workers: int) -> None:
         old_base = repo.parents([old]).get(old) or []
         if len(old_base) != 1:
             return False
-        under = st.under.get(below)
-        parent = repo.pick(st.applied[under] if under is not None else tip, old, old_base[0])
+        parent = repo.pick(st.onto[below], old, old_base[0])
         return parent.ok and repo.pick(parent.commit, st.patches[cn].commit, old).ok
 
-    def one(cn: int) -> tuple[int, _Pick | None, bool]:
+    def one(cn: int) -> tuple[int, _Pick | None, bool, int | None, str]:
+        """(cn, its pick or None when blocked, the parent's new
+        patchset is the cause, the change of a later merge series that
+        does not land on the ones before it / the blocker, the commit it
+        was picked onto)."""
+        prefix = st.stack[cn][:-1]
+        k = _split(st.stack.get, prefix)
+        for z in prefix[k - 1:k] + prefix[k:]:
+            if z not in st.applied:
+                return cn, None, False, z, ""
+        cur = st.applied[prefix[k - 1]] if k else tip
+        for z in prefix[k:]:
+            pick = repo.pick(cur, st.patches[z].commit, st.base[z])
+            if not pick.ok:
+                return cn, pick, False, z, ""
+            cur = pick.commit
         below = st.under.get(cn)
-        if below is not None and below not in st.applied:
-            return cn, None, False
-        onto = st.applied[below] if below is not None else tip
         commit, base = st.patches[cn].commit, st.base[cn]
-        pick = repo.pick(onto, commit, base)
-        by_parent = (pick.status == "conflict" and below is not None
+        pick = repo.pick(cur, commit, base)
+        by_parent = (pick.status == "conflict" and below is not None and cn not in st.merge
                      and base != st.patches[below].commit and on_old_parent(cn, below))
-        return cn, pick, by_parent
+        return cn, pick, by_parent, None, cur
 
     with ThreadPoolExecutor(workers) as pool:
         for depth in sorted(levels):
-            for cn, pick, by_parent in pool.map(one, sorted(levels[depth])):
+            for cn, pick, by_parent, at, onto in pool.map(one, sorted(levels[depth])):
                 if pick is None:
-                    res = st.results[st.under[cn]]
-                    by = res.get("by", st.under[cn]) if res["status"] == "blocked" else st.under[cn]
-                    st.results[cn] = {"status": "blocked", "by": by}
+                    st.results[cn] = {"status": "blocked", "by": _blocked_by(st.results, at)}
                 elif pick.ok:
                     st.applied[cn] = pick.commit
+                    st.onto[cn] = onto
                     st.results[cn] = {"status": "clean"}
                     if pick.status == "empty":
                         st.results[cn]["empty"] = True
@@ -683,6 +842,8 @@ def _check_tip(repo: Repo, st: _State, tip: str, workers: int) -> None:
                     if by_parent:
                         st.results[cn]["parent"] = {"cn": st.under[cn],
                                                     "files": list(pick.files)}
+                    if at is not None:
+                        st.results[cn]["merge_conflict"] = {"at": at, "files": list(pick.files)}
                 else:
                     st.results[cn] = {"status": "error", "reason": pick.detail[:300]}
 
@@ -708,29 +869,35 @@ def _check_next(repo: Repo, st: _State, branch: str, tip: str, name: str, next_t
     touched = repo.changed_files({c: (queue[i - 1] if i else tip) for i, c in enumerate(queue)})
     applied: dict[int, str] = {}
 
-    def one(cn: int) -> tuple[int, _Pick | None]:
-        below = own[cn][-2] if len(own[cn]) > 1 else None
-        if below is not None and below not in applied:
-            return cn, None
-        onto = applied[below] if below is not None else next_tip
-        return cn, repo.pick(onto, st.patches[cn].commit, st.base[cn])
+    def one(cn: int) -> tuple[int, _Pick | None, int | None]:
+        prefix = own[cn][:-1]
+        k = _split(own.get, prefix)
+        for z in prefix[k - 1:k] + prefix[k:]:
+            if z not in applied:
+                return cn, None, z
+        cur = applied[prefix[k - 1]] if k else next_tip
+        for z in prefix[k:]:
+            pick = repo.pick(cur, st.patches[z].commit, st.base[z])
+            if not pick.ok:
+                return cn, pick, z
+            cur = pick.commit
+        return cn, repo.pick(cur, st.patches[cn].commit, st.base[cn]), None
 
     levels: dict[int, list[int]] = defaultdict(list)
     for cn in todo:
         levels[len(own[cn])].append(cn)
     with ThreadPoolExecutor(workers) as pool:
         for depth in sorted(levels):
-            for cn, pick in pool.map(one, sorted(levels[depth])):
+            for cn, pick, at in pool.map(one, sorted(levels[depth])):
                 if pick is None:
-                    below = own[cn][-2]
-                    res = results[below]
-                    by = res.get("by", below) if res["status"] == "blocked" else below
-                    results[cn] = {"status": "blocked", "by": by}
+                    results[cn] = {"status": "blocked", "by": _blocked_by(results, at)}
                 elif pick.ok:
                     applied[cn] = pick.commit
                     results[cn] = {"status": "clean"}
                 elif pick.status == "conflict":
                     results[cn] = {"status": "conflict", "files": list(pick.files)}
+                    if at is not None:
+                        results[cn]["merge_conflict"] = {"at": at, "files": list(pick.files)}
                 else:
                     results[cn] = {"status": "error", "reason": pick.detail[:300]}
 
@@ -760,7 +927,8 @@ def _check_next(repo: Repo, st: _State, branch: str, tip: str, name: str, next_t
                 return cn, i
         return cn, None
 
-    failing = [cn for cn, r in results.items() if r["status"] == "conflict"]
+    failing = [cn for cn, r in results.items()
+               if r["status"] == "conflict" and "merge_conflict" not in r]
     found: dict[int, int] = {}
     with ThreadPoolExecutor(workers) as pool:
         for cn, i in pool.map(culprit, failing):
@@ -805,20 +973,22 @@ def _check_pairs(repo: Repo, st: _State, own: dict[int, set[str]],
                 todo[a].add(b)
 
     def run(a: int) -> list[tuple[int, int, _Pick, int]]:
-        # memo[z] = stack(a) and then stack(z) above the common part
-        memo: dict[int, _Pick] = {}
+        # memo[(.., z)] = stack(a) and then b's changes above the
+        # common part up to z, which on a merge depend on b, not on z
+        memo: dict[tuple[int, ...], _Pick] = {}
         out = []
         for b in sorted(todo[a]):
-            cur, fail, at = st.applied[a], None, b
+            cur, fail, at, seq = st.applied[a], None, b, ()
             for z in st.stack[b]:
                 if z in stack_set[a]:
                     continue
-                if z not in memo:
-                    memo[z] = repo.pick(cur, st.patches[z].commit, st.base[z])
-                if not memo[z].ok:
-                    fail, at = memo[z], z
+                seq += (z,)
+                if seq not in memo:
+                    memo[seq] = repo.pick(cur, st.patches[z].commit, st.base[z])
+                if not memo[seq].ok:
+                    fail, at = memo[seq], z
                     break
-                cur = memo[z].commit
+                cur = memo[seq].commit
             out.append((a, b, fail or _Pick("clean"), at))
         return out
 
@@ -839,6 +1009,11 @@ def _check_pairs(repo: Repo, st: _State, own: dict[int, set[str]],
                 continue
             prev = tried.get((lower, b))
             if prev and prev[0].status == "conflict" and prev[1] == b:
+                files -= set(prev[0].files) & own[lower]
+            # on a merge a stack's changes need not all start their
+            # side at the same change, so the pair may be the other way
+            prev = None if (lower, b) in tried else tried.get((b, lower))
+            if prev and prev[0].status == "conflict" and prev[1] == lower:
                 files -= set(prev[0].files) & own[lower]
         if files:
             pairs.append({"a": a, "b": b, "files": sorted(files)})
@@ -876,16 +1051,20 @@ def _check_focus_pairs(repo: Repo, st: _State, focus: set[int], workers: int,
     if target not in st.applied:
         return [], already
     # candidates on one stack share their lower changes' picks
-    memo: dict[int, _Pick] = {}
+    memo: dict[tuple[int, ...], _Pick] = {}
 
-    def land(start: str, zs: list[int], cache: dict[int, _Pick] | None) -> tuple[_Pick, int | None]:
+    def land(start: str, zs: list[int], cache: dict[tuple[int, ...], _Pick] | None
+             ) -> tuple[_Pick, int | None]:
         cur = start
-        for z in zs:
-            pick = cache.get(z) if cache is not None else None
+        for i, z in enumerate(zs):
+            # keyed by what lies below: on a merge, a series' change
+            # lands on another series in one stack and alone in another
+            key = tuple(zs[:i + 1])
+            pick = cache.get(key) if cache is not None else None
             if pick is None:
                 pick = repo.pick(cur, st.patches[z].commit, st.base[z])
                 if cache is not None:
-                    cache[z] = pick
+                    cache[key] = pick
             if not pick.ok:
                 return pick, z
             cur = pick.commit

@@ -76,6 +76,31 @@ class Gerrit:
         self.owner[sha] = (cn, status)
         return Patch(cn, ps, sha)
 
+    def merge(self, cn: int, parents: list[str], ps: int = 1, status: str = "NEW",
+              files: dict[str, str] | None = None) -> Patch:
+        """A merge change: a commit on every one of `parents`, its tree
+        their merge, no edit of its own; `files` resolve a conflict."""
+        if files is not None:
+            env = dict(_ENV, GIT_INDEX_FILE=str(self.index))
+            _git(self.path, "read-tree", parents[0], env=env)
+            for path, content in files.items():
+                blob = _git(self.path, "hash-object", "-w", "--stdin", input=content)
+                _git(self.path, "update-index", "--add", "--cacheinfo",
+                     f"100644,{blob},{path}", env=env)
+            tree = _git(self.path, "write-tree", env=env)
+        else:
+            tree, head = "", parents[0]
+            for other in parents[1:]:
+                tree = _git(self.path, "merge-tree", "--write-tree", head,
+                            other).splitlines()[0]
+                head = _git(self.path, "commit-tree", tree, "-p", head, "-p", other,
+                            "-m", "step")
+        sha = _git(self.path, "commit-tree", tree, *(a for p in parents for a in ("-p", p)),
+                   "-m", f"merge {cn} ps{ps}\n\nChange-Id: {change_id(cn)}")
+        _git(self.path, "update-ref", change_ref(cn, ps), sha)
+        self.owner[sha] = (cn, status)
+        return Patch(cn, ps, sha)
+
 
 def change_id(cn: int) -> str:
     return f"I{cn:040x}"
