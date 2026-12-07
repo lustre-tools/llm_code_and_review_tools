@@ -31,7 +31,7 @@ from llm_tool_common.version import VersionAction
 from .defaults import (
     AGY_DEFAULT_MODEL, CLAUDE_DEFAULT_MODEL, CODEX_DEFAULT_MODEL,
     CURSOR_DEFAULT_MODEL, DEFAULT_AGENT, DEFAULT_BACKPORT, DEFAULT_BENCH_JOBS,
-    DEFAULT_JOBS, DEFAULT_LEAN, DEFAULT_MODE, DEFAULT_PREFIX, DEFAULT_PRELOAD,
+    DEFAULT_JOBS, DEFAULT_LEAN, DEFAULT_LENS_AGENTS, DEFAULT_MODE, DEFAULT_PREFIX, DEFAULT_PRELOAD,
     DEFAULT_RESULTS_DIRNAME, DEFAULT_STALL_RETRY, DEFAULT_STALL_TIMEOUT,
     DEFAULT_TIMEOUT, DEFAULT_WORKTREES_DIRNAME)
 from .gerrit import resolve_change
@@ -69,7 +69,30 @@ def default_stall_timeout() -> int:
         return DEFAULT_STALL_TIMEOUT
 
 
-def _env_flag(name: str, default: bool) -> bool:
+def _add_lens_options(parser) -> None:
+    from .models import CLAUDE_EFFORTS
+    parser.add_argument(
+        "--lenses", action=argparse.BooleanOptionalAction,
+        default=_env_flag("LREVIEW_LENSES", None),
+        help="Lens review (claude or agy, full mode): after categorising the "
+             "change, the reviewer starts five lens subagents "
+             "(concurrency, lifecycle, data, semantics, build) and "
+             "verifies every candidate they write. More bugs per run at "
+             "about 2x the cost on claude (lenses at medium effort); "
+             "see lreview/docs/lens-review-evaluation.md. Default: "
+             "$LREVIEW_LENSES, else on for claude in full mode (not "
+             "--github) and off for the other agents; --no-lenses turns "
+             "it off")
+    parser.add_argument(
+        "--lens-model", default=None,
+        help="Model for the lenses (claude: default the review's; "
+             "agy: inherit, flash_lite, flash, or pro; default inherit)")
+    parser.add_argument(
+        "--lens-effort", choices=list(CLAUDE_EFFORTS), default=None,
+        help="Effort for the lenses (claude only; default: medium)")
+
+
+def _env_flag(name: str, default: Optional[bool]) -> Optional[bool]:
     value = os.environ.get(name, "").strip().lower()
     if not value:
         return default
@@ -130,9 +153,19 @@ def resolve_model(agent: str, model: str = None) -> str:
     return canonical_model(agent, model)
 
 
+def lenses_on(args) -> bool:
+    """--lenses or --no-lenses; without either, on for a full-mode
+    review by an agent in DEFAULT_LENS_AGENTS, not for --github."""
+    if args.lenses is not None:
+        return args.lenses
+    return (args.agent in DEFAULT_LENS_AGENTS and args.mode == "full"
+            and not getattr(args, "github", None))
+
+
 def check_lenses(args) -> bool:
-    """--lenses and its lens options make sense together."""
+    """Settle args.lenses and check that the lens options fit it."""
     from .lenses import validate_lens_options
+    args.lenses = lenses_on(args)
     if args.lenses:
         err = validate_lens_options(args.agent, args.mode,
                                     args.lens_model, args.lens_effort)
@@ -153,7 +186,15 @@ def lens_effort(args):
     if args.lens_effort:
         return args.lens_effort
     return (DEFAULT_LENS_EFFORT
-            if args.lenses and args.agent == "claude" else None)
+            if lenses_on(args) and args.agent == "claude" else None)
+
+
+def lens_label_args(args) -> str:
+    """The lenses' model (and effort on claude), for the run's summary."""
+    if args.agent == "agy":
+        return args.lens_model or "inherit"
+    model = args.lens_model or resolve_model(args.agent, args.model)
+    return f"{model or 'default'}, {lens_effort(args)}"
 
 
 def check_selection(args, model) -> bool:
@@ -405,11 +446,7 @@ def print_dry_run_plan(args, changes, memory_db) -> None:
     if args.effort:
         settings.append(f"effort {args.effort}")
     if args.lenses:
-        if args.agent == "agy":
-            settings.append(f"lenses ({args.lens_model or 'inherit'})")
-        else:
-            lenses = args.lens_model or model or "default"
-            settings.append(f"lenses ({lenses}, {lens_effort(args)})")
+        settings.append(f"lenses ({lens_label_args(args)})")
     print(f"  agent:     {', '.join(settings)}")
     if memory_db is not None:
         from .memory import find_doc
@@ -681,6 +718,9 @@ def cmd_run(args) -> int:
     print(f"  prompts:   {prompts_dir}")
     print(f"             (via {prompts_status.source})")
     print(f"  results:   {results_dir}")
+    if args.lenses:
+        print(f"  lenses:    on, {lens_label_args(args)} "
+              "(--no-lenses for a plain review)")
     if memory_db is not None:
         print(f"  memory db: {memory_db}")
     if args.since:
@@ -1748,21 +1788,7 @@ def build_parser() -> argparse.ArgumentParser:
              "effort). The ladder is per model — 'ultra' is "
              "codex-only, and gpt-5.5 / gpt-5.3-codex-spark stop at "
              "xhigh; see 'lreview models'")
-    run_p.add_argument(
-        "--lenses", action="store_true",
-        help="Lens review (claude or agy, full mode): after categorising the "
-             "change, the reviewer starts five lens subagents "
-             "(concurrency, lifecycle, data, semantics, build) and "
-             "verifies every candidate they write. More bugs per run at "
-             "about 2x the cost on claude (lenses at medium effort); "
-             "see lreview/docs/lens-review-evaluation.md")
-    run_p.add_argument(
-        "--lens-model", default=None,
-        help="Model for the --lenses lenses (claude: default the review's; "
-             "agy: inherit, flash_lite, flash, or pro; default inherit)")
-    run_p.add_argument(
-        "--lens-effort", choices=list(CLAUDE_EFFORTS), default=None,
-        help="Effort for the --lenses lenses (claude only; default: medium)")
+    _add_lens_options(run_p)
     run_p.add_argument(
         "--chat", action="store_true",
         help="When the review ends, go on in its conversation "
@@ -1886,21 +1912,7 @@ def build_parser() -> argparse.ArgumentParser:
                            default=_env_flag("LREVIEW_LEAN", DEFAULT_LEAN))
     bench_run.add_argument("--preload", action=argparse.BooleanOptionalAction,
                            default=_env_flag("LREVIEW_PRELOAD", DEFAULT_PRELOAD))
-    bench_run.add_argument(
-        "--lenses", action="store_true",
-        help="Lens review (claude or agy, full mode): after categorising the "
-             "change, the reviewer starts five lens subagents "
-             "(concurrency, lifecycle, data, semantics, build) and "
-             "verifies every candidate they write. More bugs per run at "
-             "about 2x the cost on claude (lenses at medium effort); "
-             "see lreview/docs/lens-review-evaluation.md")
-    bench_run.add_argument(
-        "--lens-model", default=None,
-        help="Model for the --lenses lenses (claude: default the review's; "
-             "agy: inherit, flash_lite, flash, or pro; default inherit)")
-    bench_run.add_argument(
-        "--lens-effort", choices=list(CLAUDE_EFFORTS), default=None,
-        help="Effort for the --lenses lenses (claude only; default: medium)")
+    _add_lens_options(bench_run)
     bench_run.add_argument(
         "--offline", action=argparse.BooleanOptionalAction, default=True,
         help="Keep the reviewer off Gerrit and JIRA (default: on): a merged "

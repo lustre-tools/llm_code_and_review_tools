@@ -22,6 +22,10 @@ them as found by no run, which they were.
 Which bug each variant found, run by run, is in
 `lens-review-benchmark-results.md`.
 
+Lens reviews are the default for the claude agent since 2026-12
+(`--no-lenses` for an ordinary review). The other agents keep ordinary
+reviews until they have bench runs of their own.
+
 ## Summary
 
 - **One run can find substantially more.** In a lens review, the reviewer

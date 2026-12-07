@@ -106,9 +106,9 @@ the count.
 
 Rounds converge on wording, not bugs. Stop after two clean rounds in a
 row, not one: runs are not deterministic, and the next pass can find what
-a clean one missed. Past that, further rounds cost roughly $1 and 3
-minutes a commit, more on a large one (`lreview stats` shows what yours
-cost), and mostly churn prose. When your change is small -- a few
+a clean one missed. Past that, further rounds cost roughly $1-2 and 3-6
+minutes a commit with the lenses, more on a large one (`lreview stats`
+shows what yours cost), and mostly churn prose. When your change is small -- a few
 lines, with a check that exercises it directly, and no new locking,
 interface, or on-disk or wire format -- both whole-commit rounds may be
 `--mode light`; a light round that finds anything serious puts you back to
@@ -161,22 +161,21 @@ so `lreview agents` decides which second opinion is ready.
 Results go to `$LREVIEW_RESULTS_DIR`, which the run sets to its own
 tmp.
 
-## Lens reviews (only when asked)
+## Lens reviews (the default on claude)
 
-`--lenses` has the reviewer start five subagents, one per class of bug
-(concurrency, lifecycle, data, semantics, build), and verify everything
+A claude review in full mode is a lens review unless you pass
+`--no-lenses`: the reviewer starts five subagents, one per class of bug
+(concurrency, lifecycle, data, semantics, build), and verifies everything
 they find. On the benchmark one lens review found more known bugs than
 three plain rounds together, at about 2x the cost of a plain round
 with the default medium-effort lenses (`--lens-effort high` costs twice
-as much again and found no more; `lreview/docs/lens-review-evaluation.md`). It needs the claude agent and
-full mode.
+as much again and found no more; `lreview/docs/lens-review-evaluation.md`).
 
-The cycle above does not use it. Add `--lenses` to a round only when
-the user asks for a lens review:
-
-```bash
-lreview run --repo <tree> --last 1 --lenses -o /tmp/lreview-lenses.txt
-```
+So every round of the cycle above is a lens review on claude; do not
+add `--lenses`. Pass `--no-lenses` only when the user asks for a plain
+review. Light rounds (`--mode light`) and the other backends (the second
+opinion) run without lenses: they have not been benchmarked with them
+yet. agy can run them with an explicit `--lenses`.
 
 ## The comment-bloat trap
 

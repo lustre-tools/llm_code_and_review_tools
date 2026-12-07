@@ -10,7 +10,8 @@
 # (for example $LREVIEW_AGENT), then this file, then the built-in default.
 # Options that name one invocation's targets (--last, --since, --local,
 # --dry-run, ...) cannot be set here. A boolean flag set to true here
-# (post, keep-worktrees, series) cannot be turned off per run.
+# (post, keep-worktrees, series) cannot be turned off per run; lean,
+# preload, backport and lenses can (--no-lean, --no-lenses, ...).
 
 # Built-in defaults, defined in lreview/defaults.py. Update these lines
 # when you change a default there; tests/test_defaults.py checks them.
@@ -41,7 +42,8 @@
 
 # [run]
 # post = false                        # false
-# lenses = false                      # false; see "Lens reviews"
+# lenses = false                      # on for claude in full mode, else
+#                                     # off; see "Lens reviews"
 # lens-model = "opus"                 # the review's model
 # lens-effort = "high"                # medium
 
