@@ -696,6 +696,39 @@ gc conflicts 12345 --repo ~/lustre-release --human    # readable report for a pe
   (`tested_commit`); the index, HEAD and branches are left alone. An
   untracked file is not included until it is added. To verify an edit,
   compare a run with `--commit HEAD` against one with `--worktree`.
+- **Merge changes**: a merge change (an open change whose commit has two
+  parents, uploaded only so a change can be built and tested on two
+  in-flight series; 71781 merges 71291 and 71288 for 69870) never
+  lands, and is abandoned once one side lands. A change on one lands
+  the way its series do: the in-flight changes under each merge parent
+  (each parent's own in-flight chain, through further merges) are
+  picked onto the tip one series after the other, first parent's
+  first, then the change's own diff (base: the merge commit); the merge
+  adds nothing of its own. A merge parent already landed (merged, or
+  on the branch) drops out; one neither landed nor in flight is the
+  change's `base`. This holds for the target, a candidate and a child.
+  `own_stack.parents` and `base.parents` list the members of every
+  series, then the merge as {cn, merge: true, parents} (in `own_stack`
+  each parent as {cn, status: in-flight / landed / off-branch, series},
+  in `base` its change number); `--human` prints "on merge 71781
+  (71291 + 71288; never lands)". When every series lands alone but one
+  does not apply on the series before it, the change is
+  `needs-rebase` with `rebase_cause: merge` and `merge_conflict`
+  {merge, series (each in-flight parent's series, bottom first), at
+  (the change that does not apply), files, for (the stack member on
+  the merge, when it is not the change)}. A merge change is never a
+  candidate (`skipped`, "merge: never lands"); an octopus merge (three
+  or more parents: a test build such as a master-next octopus) is
+  ignored, not even counted, and a change on one is tried with its own
+  diff alone (its `base` is the octopus). `gc conflicts` on a merge
+  change refuses with INVALID_INPUT and names the open changes on top
+  of it. With `--commit`, a local merge commit belongs to no change,
+  whatever its Change-Id: the commits under its first parent, then
+  under its second, come below it, and its Change-Id, if it names an
+  open change, names the merge (else `cn` is null). Commits without a
+  change directly under a local merge are not tried; a merge parent
+  only they reach is an off-branch base. `--commit` on the merge
+  commit itself is refused.
 - **Release hashtags** are fnmatch globs (case-sensitive), each list
   replaced by its environment variable (comma-separated; read from the
   environment or gerrit-cli's `.env`) when that is set and not blank:

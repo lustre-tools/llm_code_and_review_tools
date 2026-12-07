@@ -67,6 +67,16 @@ known once it lands. Rebase it locally as below, then rerun with
   if a rebase would move frozen or ready parents
   (`base.rebase`), wait for them to land and rebase once; otherwise a
   rebase onto the tip fixes it but drops votes, and the user decides.
+- `rebase_cause: merge`: the change stands on a merge change and the
+  series under it (`merge_conflict.series`) each land, but not on each
+  other (`at`, `files`). No rebase of the change fixes that: the series
+  owners have to agree, so report it.
+
+A merge change (two parents, uploaded only so a change can be built on
+two series) never lands: a change on one is checked as landing both
+series, one after the other, then itself (`own_stack.parents` ends in
+`{cn, merge: true, parents}`). Never run `gc conflicts` on the merge
+itself; run it on the change on top of it.
 
 ## Who moves
 

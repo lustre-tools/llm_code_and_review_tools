@@ -1319,8 +1319,11 @@ rerun with --commit or --worktree. rebase_cause is "parent" when it, or
 the stack member it is blocked by, conflicts with the newer patchset of
 its own parent and lands on the tip with the older one it sits on
 (rebase_onto {cn, ps, for}: rebase onto that; for names the blocking
-member), "branch" otherwise. Only an
-open change can be checked. outdated_parent {cn, ps, current, status,
+member), "branch" otherwise, "merge" when the series under a merge
+change it stands on each land alone but not on each other
+(merge_conflict {merge, series, at, files, for}: at is the change that
+does not apply on the series before it). Only an open change can be
+checked. outdated_parent {cn, ps, current, status,
 files} is set when the change sits on an older patchset of its parent,
 status read from the landing on the tip: clean (it lands on its parents'
 current patchsets), conflict with files (the parent's new patchset is
@@ -1356,6 +1359,20 @@ the readiness
 voters (jenkins, Maloo, the Code-Review count) and the ignored-ticket
 defaults are Lustre's. Read-only towards Gerrit; needs git 2.40 or
 newer.
+
+A merge change (an open change whose commit has two parents, uploaded
+only so a change can be built on two in-flight series) never lands. A
+change on one (the target, a candidate or a child) lands the way its
+series do: the in-flight changes under each merge parent, the first
+parent's series then the second's, then its own diff based on the merge
+commit; parents already landed drop out, one neither landed nor in
+flight is its base. own_stack.parents and base.parents list every
+series' members and then the merge, {cn, merge: true, parents}. A merge
+change is never a candidate (skipped: "merge: never lands"); an octopus
+merge (3+ parents, a test build) is ignored. Checking a merge change is
+invalid input naming the open changes on it. With --commit, a local
+merge commit is no change's: the commits under each of its parents
+come below it, and its Change-Id, if any, names the merge.
 
 The default output is compact; --full prints every field. Compact: per
 pair cn, subject (cut at 70 characters), owner, mine, tier, readiness,
