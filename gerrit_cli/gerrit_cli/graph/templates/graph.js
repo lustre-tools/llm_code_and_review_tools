@@ -2114,6 +2114,7 @@ function styleForNode(node, flags, position, C) {
     return {
         id: node.id,
         label: nodeLabel(node),
+        ...(node.on_merge ? { title: mergeText(node.on_merge) } : {}),
         x: position.x,
         y: position.y,
         fixed: { x: true, y: true },
@@ -2132,6 +2133,12 @@ function styleForNode(node, flags, position, C) {
         _isAnchor: flags.isAnchor,
         _isMain: flags.isMain,
     };
+}
+
+// A change on a merge change (left out of the graph: it never lands).
+function mergeText(m, link = id => '#' + id) {
+    const names = (m.parents || []).map(p => p === null ? '?' : link(p)).join(' + ');
+    return 'on merge ' + link(m.cn) + ' (' + names + '; never lands)';
 }
 
 // Parent-side staleness: the child's current patchset sits on an
@@ -2207,7 +2214,11 @@ function styleForEdge(edge, edgeId, flags, C) {
         dashes = false;
     }
 
-    const label = flags.context ? '' : edgePsLabel(edge);
+    const label = flags.context ? '' : edgePsLabel(edge) + (edge.merge ? ' via #' + edge.merge : '');
+    if (flags.mergeSide) {
+        width = 1.5;
+        dashes = [2, 5];
+    }
     if (flags.context) {
         color = C.edgeSide;
         width = 1;
@@ -2386,9 +2397,10 @@ function renderGraph(keepView = false) {
                 m => m + '  \u2717 conflicts with ' + G.conflicts.next.branch + who);
         }
         if (conflicts && cr.status === 'conflict') {
-            style.color.border = (cr.base || cr.parent) ? C.edgeStale : C.conflict;
+            style.color.border = (cr.base || cr.parent || cr.merge_conflict) ? C.edgeStale : C.conflict;
             style.borderWidth = 4;
-            const why = cr.parent ? 'conflicts with #' + cr.parent.cn
+            const why = cr.merge_conflict ? 'series under merge #' + cr.on_merge.cn + ' conflict'
+                : cr.parent ? 'conflicts with #' + cr.parent.cn
                 : cr.base ? 'base not on ' + G.conflicts.branch
                 : 'conflicts with ' + G.conflicts.branch;
             style.label = style.label.replace(/^[^\n]*/, m => m + '  \u2717 ' + why);
@@ -2412,7 +2424,7 @@ function renderGraph(keepView = false) {
         // from the parent it is placed next to.
         if (nodeMap[edge.to].status === 'MERGED') {
             if (stacks || heldBy[edge.from] !== edge.to) continue;
-        } else if (bestParent[edge.to] !== edge.from) {
+        } else if (bestParent[edge.to] !== edge.from && !edge.merge) {
             continue;
         }
 
@@ -2424,7 +2436,10 @@ function renderGraph(keepView = false) {
         const bypass = _passesThroughNode(positions, edge.from, edge.to);
 
         const faded = focusOnly() && !(focusTracked(nodeMap[edge.from]) && focusTracked(nodeMap[edge.to]));
-        visEdges.push(styleForEdge(edge, edgeIdx, { isMainEdge, isBase, bypass, faded }, C));
+        // a change on a merge stands on each merge parent; the edge not
+        // placing it is dotted
+        const mergeSide = !!edge.merge && bestParent[edge.to] !== edge.from;
+        visEdges.push(styleForEdge(edge, edgeIdx, { isMainEdge, isBase, bypass, faded, mergeSide }, C));
         edgeIdx++;
     }
     if (stacks) {
@@ -2686,6 +2701,15 @@ function showNodeInfo(id) {
         ? `<span class="stale-tag">NEEDS REBASE</span>` : '';
 
     const C = getColors();
+    const nodeLink = id => nodeMap[id]
+        ? `<a href="#" onclick="clickNode(${id});return false">#${id}</a>`
+        : `<a href="${esc(G.base_url)}/c/${esc(node.project || 'fs/lustre-release')}/+/${id}" target="_blank">#${id}</a>`;
+    const mergeBanner = node.on_merge
+        ? `<div class="field" style="background:var(--bg-inset);border-left:3px solid var(--text-muted);padding:6px 10px;border-radius:4px;margin-bottom:8px">
+            <span style="color:var(--text-muted);font-size:12px">${mergeText(node.on_merge, nodeLink)
+                .replace(/^on/, 'On')}: it lands after the in-flight changes under each of them, one series after the other. The merge change is not drawn.</span>
+        </div>`
+        : '';
     const anchorBanner = (node.id === currentAnchor)
         ? `<div class="field" style="background:rgba(255,166,87,0.12);border-left:3px solid ${C.HIGHLIGHT.border};padding:6px 10px;border-radius:4px;margin-bottom:8px">
             <span style="color:${C.HIGHLIGHT.border};font-weight:700">★ Anchor</span>
@@ -2724,6 +2748,7 @@ function showNodeInfo(id) {
 
     panel.innerHTML = `
         ${anchorBanner}
+        ${mergeBanner}
         ${unrelatedBanner}
         ${focusBanner}
         ${staleBanner}
@@ -2784,9 +2809,14 @@ function conflictSection(node) {
         ? `<a href="#" onclick="clickNode(${id});return false">#${id}</a>`
         : `<a href="${esc(G.base_url)}/c/${esc(node.project || 'fs/lustre-release')}/+/${id}" target="_blank">#${id}</a>`;
     const files = list => list.map(f => `<code>${esc(f)}</code>`).join(', ');
+    // nearest first; a change on a merge lands after each series
     const below = [];
-    for (let u = res.under; u !== undefined && below.length < 200; u = (conflictResult(u) || {}).under) {
-        below.push(u);
+    for (let r = res; r.under !== undefined && below.length < 200; r = conflictResult(r.under) || {}) {
+        if (r.on_merge) {
+            below.push(...r.on_merge.parents.flatMap(p => p.series || []).reverse());
+            break;
+        }
+        below.push(r.under);
     }
     // the bottom change of this stack, if its base is not on the branch
     const bottom = below.length ? below[below.length - 1] : node.id;
@@ -2810,6 +2840,10 @@ function conflictSection(node) {
         onBranch = `<span style="color:${C.edgeStale};font-weight:600">Conflicts with ${link(res.parent.cn)}</span>:`
             + ` it sits on ${ps}${link(res.parent.cn)}, and the current patch set${edge ? ' (ps' + edge.parent_latest + ')' : ''}`
             + ` conflicts with it in ${files(res.parent.files)}. It needs a rebase onto ${link(res.parent.cn)} before it can land.`;
+    } else if (res.status === 'conflict' && res.merge_conflict) {
+        onBranch = `<span style="color:${C.edgeStale};font-weight:600">The series under merge ${link(res.on_merge.cn)} conflict</span>:`
+            + ` each lands alone, but ${link(res.merge_conflict.at)} does not apply on the series before it,`
+            + ` in ${files(res.merge_conflict.files)}.`;
     } else if (res.status === 'conflict') {
         onBranch = `<span style="color:${base ? C.edgeStale : C.conflict};font-weight:600">Does not apply${base ? ' without its base' : ''}</span>`
             + (below.length ? ` after the ${below.length} change${below.length > 1 ? 's' : ''} below it` : '')

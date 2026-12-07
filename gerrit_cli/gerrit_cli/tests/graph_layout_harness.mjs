@@ -203,7 +203,7 @@ for (const c of combos) {
             phase: phaseOf[n.id] || null,
             id: n.id, x: n.x, y: n.y, label: n.label,
             bg: n.color && n.color.background, border: n.color && n.color.border,
-            borderWidth: n.borderWidth, opacity: n.opacity,
+            borderWidth: n.borderWidth, opacity: n.opacity, title: n.title,
             dashes: n.shapeProperties ? n.shapeProperties.borderDashes : null,
         })).sort((a, b) => a.id - b.id);
         const edges = vm.runInContext('edgesDS.get()', sandbox).map(e => ({

@@ -12,9 +12,10 @@ def _collect_revisions(
     change: dict[str, Any],
     ctps_out: dict[str, tuple[int, int]],
     rev_parents_out: dict[str, str] | None = None,
+    merge_parents_out: dict[str, list[str]] | None = None,
 ) -> None:
     """Walk a change's revisions, populating commit->(cn,ps) and optionally
-    commit->parent_commit maps."""
+    commit->first parent and, for a merge commit, commit->every parent."""
     cn = change.get("_number", 0)
     for rev_hash, rev_info in change.get("revisions", {}).items():
         ps = rev_info.get("_number", 0)
@@ -24,6 +25,8 @@ def _collect_revisions(
             parents = ci.get("parents", [])
             if parents:
                 rev_parents_out[rev_hash] = parents[0].get("commit", "")
+            if len(parents) > 1 and merge_parents_out is not None:
+                merge_parents_out[rev_hash] = [p.get("commit", "") for p in parents]
 
 
 def _break_cycles(edges: list[dict[str, Any]]) -> int:

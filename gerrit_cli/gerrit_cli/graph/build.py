@@ -24,7 +24,7 @@ from urllib.parse import quote
 
 from ..client import GerritCommentsClient
 from ..conflicts import (
-    ConflictCheckError, Patch, Repo, change_id_lookup, check_conflicts, commit_lookup,
+    OCTOPUS, ConflictCheckError, Patch, Repo, change_id_lookup, check_conflicts, commit_lookup,
 )
 from .edges import _break_cycles, _collect_revisions
 from .nodes import _make_node, _update_node_meta, subject_ticket
@@ -251,6 +251,13 @@ class BuildContext:
     raw_entries: list[dict[str, Any]] = field(default_factory=list)
     commit_to_change_ps: dict[str, tuple[int, int]] = field(default_factory=dict)
     revision_parents: dict[str, str] = field(default_factory=dict)
+    # every parent of each merge commit seen (revision_parents has the
+    # first one only)
+    merge_parents: dict[str, list[str]] = field(default_factory=dict)
+    # merge changes taken out of the graph (_collapse_merges) -> status
+    collapsed_merges: dict[int, str] = field(default_factory=dict)
+    # change owning a merge parent that is no node (_discover_merge_sides)
+    merge_side_owner: dict[str, int] = field(default_factory=dict)
     labels_by_cn: dict[int, dict[str, Any]] = field(default_factory=dict)
     comment_count_by_cn: dict[int, int] = field(default_factory=dict)
     edges: list[dict[str, Any]] = field(default_factory=list)
@@ -340,6 +347,8 @@ def _parse_related_entries(
         commit_hash = ci.get("commit", "")
         parents = ci.get("parents", [])
         parent_hash = parents[0].get("commit", "") if parents else ""
+        if len(parents) > 1 and hasattr(ctx, "merge_parents"):
+            ctx.merge_parents[commit_hash] = [p.get("commit", "") for p in parents]
         author_info = ci.get("author", {})
         ps = entry.get("_revision_number", 0)
         latest = entry.get("_current_revision_number", 0)
@@ -445,6 +454,7 @@ def _fetch_revisions_batch(
                 _collect_revisions(
                     change, ctx.commit_to_change_ps,
                     ctx.revision_parents if collect_parents else None,
+                    getattr(ctx, "merge_parents", None),
                 )
                 ctx.labels_by_cn[cn] = _parse_labels(
                     change.get("labels", {})
@@ -561,9 +571,16 @@ def _discover_inflight_ancestors(ctx: BuildContext) -> int:
     and is walked in turn. A change only an old patchset sat on is left
     alone, the stacks view shows its ancestry. Returns the number of
     changes added."""
+    merge_parents = getattr(ctx, "merge_parents", {})
     current_parents = {
         ctx.revision_parents.get(n["current_commit"])
         for n in ctx.nodes.values() if n["status"] == "NEW"
+    }
+    # both sides of a merge change: it never lands, the series do
+    current_parents |= {
+        p for n in ctx.nodes.values() if n["status"] == "NEW"
+        and 1 < len(merge_parents.get(n.get("current_commit"), [])) < OCTOPUS
+        for p in merge_parents[n["current_commit"]]
     }
     needed = {
         cn for h, (cn, _ps) in ctx.commit_to_change_ps.items()
@@ -582,45 +599,52 @@ def _discover_inflight_ancestors(ctx: BuildContext) -> int:
         for cn in todo:
             commit = ctx.nodes[cn]["current_commit"]
             try:
-                parent, _subject = _commit_parent(ctx, cn, commit)
-                if parent and parent not in owners:
-                    owners[parent] = _commit_owner(ctx, parent)
+                first, _subject = _commit_parent(ctx, cn, commit)
+                parents = merge_parents.get(commit) or [first]
+                if len(parents) >= OCTOPUS:
+                    continue
+                for parent in parents:
+                    if parent and parent not in owners:
+                        owners[parent] = _commit_owner(ctx, parent)
             except Exception as e:
                 ctx.log(f" (parent of {cn}: {e})", end="")
                 continue
-            owner = owners.get(parent) if parent else None
-            if owner is None or owner[0] == cn:
-                continue
-            pcn, _pps, change = owner
-            if pcn in ctx.nodes:
-                parent_node = ctx.nodes[pcn]
-                if parent_node["status"] == "NEW":
+            for i, parent in enumerate(parents):
+                owner = owners.get(parent) if parent else None
+                if owner is None or owner[0] == cn:
+                    continue
+                pcn, _pps, change = owner
+                if pcn in ctx.nodes:
+                    parent_node = ctx.nodes[pcn]
+                    if parent_node["status"] == "NEW":
+                        if i == 0:
+                            ctx.revision_parents[commit] = parent
+                        # found by commit discovery too: its parent is unknown
+                        if (pcn not in seen and parent_node.get("current_commit")
+                                and parent_node["current_commit"] not in ctx.revision_parents):
+                            seen.add(pcn)
+                            unwalked.append(pcn)
+                    continue
+                if (change is None or change.get("status") != "NEW"
+                        or not _matches_anchor_scope(ctx, change)):
+                    continue
+                ctx.nodes[pcn] = _make_node(
+                    pcn, change.get("subject", ""), "NEW",
+                    change.get("_current_revision_number")
+                    or max((r.get("_number", 0)
+                            for r in (change.get("revisions") or {}).values()), default=1),
+                    change.get("owner", {}).get("name", "Unknown"), ctx.base_url,
+                    topic=change.get("topic", ""), hashtags=change.get("hashtags", []),
+                    updated=change.get("updated", ""),
+                    is_wip=bool(change.get("work_in_progress", False)),
+                    project=change.get("project", ctx.project),
+                    branch=change.get("branch", ctx.branch),
+                )
+                ctx.nodes[pcn]["unrelated_parent"] = True
+                if i == 0:
                     ctx.revision_parents[commit] = parent
-                    # found by commit discovery too: its parent is unknown
-                    if (pcn not in seen and parent_node.get("current_commit")
-                            and parent_node["current_commit"] not in ctx.revision_parents):
-                        seen.add(pcn)
-                        unwalked.append(pcn)
-                continue
-            if (change is None or change.get("status") != "NEW"
-                    or not _matches_anchor_scope(ctx, change)):
-                continue
-            ctx.nodes[pcn] = _make_node(
-                pcn, change.get("subject", ""), "NEW",
-                change.get("_current_revision_number")
-                or max((r.get("_number", 0) for r in (change.get("revisions") or {}).values()),
-                       default=1),
-                change.get("owner", {}).get("name", "Unknown"), ctx.base_url,
-                topic=change.get("topic", ""), hashtags=change.get("hashtags", []),
-                updated=change.get("updated", ""),
-                is_wip=bool(change.get("work_in_progress", False)),
-                project=change.get("project", ctx.project),
-                branch=change.get("branch", ctx.branch),
-            )
-            ctx.nodes[pcn]["unrelated_parent"] = True
-            ctx.revision_parents[commit] = parent
-            seen.add(pcn)
-            found.append(pcn)
+                seen.add(pcn)
+                found.append(pcn)
         if found:
             added += len(found)
             _fetch_revisions_batch(ctx, found, collect_parents=True)
@@ -628,6 +652,58 @@ def _discover_inflight_ancestors(ctx: BuildContext) -> int:
         if not todo:
             break
     return added
+
+
+def _discover_merge_sides(ctx: BuildContext) -> int:
+    """The changes under a merge change's parents that no search found.
+    A change on a merge lands after both series, so an in-flight owner
+    of a merge parent joins the graph as an unrelated parent (dimmed,
+    counted nowhere; its own ancestors are not walked); any other owner
+    is only remembered, for the merge note. Runs after the series
+    expansion, which finds most of them as series members. Returns the
+    number of changes added."""
+    missing = sorted({
+        p for n in ctx.nodes.values() if n.get("status") != "MERGED"
+        and 1 < len(ps := ctx.merge_parents.get(n.get("current_commit"), [])) < OCTOPUS
+        for p in ps if p not in ctx.commit_to_change_ps
+    })
+    found: list[int] = []
+    for i in range(0, len(missing), _DISCOVERY_BATCH_SIZE):
+        query = " OR ".join(f"commit:{h}" for h in missing[i:i + _DISCOVERY_BATCH_SIZE])
+        try:
+            changes = ctx.client.rest.get(
+                f"/changes/?q={quote(query, safe=':+ ')}&o=ALL_REVISIONS&n=500") or []
+        except Exception as e:
+            ctx.log(f" (merge parents: {e})", end="")
+            continue
+        for change in changes:
+            cn = change.get("_number", 0)
+            for h in change.get("revisions") or {}:
+                if h in missing:
+                    ctx.merge_side_owner[h] = cn
+            if (cn in ctx.nodes or change.get("status") != "NEW"
+                    or not _matches_anchor_scope(ctx, change) or change.get("is_private")):
+                continue
+            ctx.nodes[cn] = _make_node(
+                cn, change.get("subject", ""), "NEW",
+                max((r.get("_number", 0) for r in (change.get("revisions") or {}).values()),
+                    default=1),
+                change.get("owner", {}).get("name", "Unknown"), ctx.base_url,
+                topic=change.get("topic", ""), hashtags=change.get("hashtags", []),
+                updated=change.get("updated", ""),
+                is_wip=bool(change.get("work_in_progress", False)),
+                project=change.get("project", ctx.project),
+                branch=change.get("branch", ctx.branch),
+            )
+            ctx.nodes[cn]["unrelated_parent"] = True
+            ctx.nodes[cn]["series_group"] = 0
+            _collect_revisions(change, ctx.commit_to_change_ps)
+            found.append(cn)
+    if found:
+        _fetch_revisions_batch(ctx, found, collect_parents=True)
+        for cn in found:
+            ctx.nodes[cn]["review"] = ctx.labels_by_cn.get(cn, _empty_review())
+    return len(found)
 
 
 def _attach_review_info(ctx: BuildContext) -> None:
@@ -1007,6 +1083,8 @@ def _fetch_group_seed_related(
         commit_hash = ci.get("commit", "")
         parents = ci.get("parents", [])
         parent_hash = parents[0].get("commit", "") if parents else ""
+        if len(parents) > 1 and hasattr(ctx, "merge_parents"):
+            ctx.merge_parents[commit_hash] = [p.get("commit", "") for p in parents]
         cn = entry.get("_change_number", 0)
         if not cn or cn in main_cns:
             continue
@@ -1081,7 +1159,8 @@ def _fetch_group_revisions(
         )
         for change in result:
             cn = change.get("_number", 0)
-            _collect_revisions(change, group_ctps, group_rev_parents)
+            _collect_revisions(change, group_ctps, group_rev_parents,
+                              getattr(ctx, "merge_parents", None))
             if cn in group_nodes:
                 _update_node_meta(group_nodes[cn], change)
                 lbl = _parse_labels(change.get("labels", {}))
@@ -1529,8 +1608,15 @@ def _current_parent_cn(ctx: BuildContext, cn: int) -> int | None:
     current_ps = node.get("current_patchset", 0)
     for h, (owner, ps) in ctx.commit_to_change_ps.items():
         if owner == cn and ps == current_ps:
-            info = ctx.commit_to_change_ps.get(
-                ctx.revision_parents.get(h, ""))
+            parent = ctx.revision_parents.get(h, "")
+            info = ctx.commit_to_change_ps.get(parent)
+            if info and info[0] in getattr(ctx, "collapsed_merges", {}):
+                # on a merge: an in-flight change under it, if any
+                owners = [o for p in ctx.merge_parents.get(parent, [])
+                          if (o := ctx.commit_to_change_ps.get(p))]
+                info = next((o for o in owners
+                             if ctx.nodes.get(o[0], {}).get("status") == "NEW"),
+                            owners[0] if owners else None)
             return info[0] if info else None
     return None
 
@@ -1613,6 +1699,8 @@ def _redirect_inflight_to_recent_merged(
     }
 
     def is_redirect_candidate(e: dict) -> tuple[bool, int | None]:
+        if e.get("merge"):  # the change stands on that parent through a merge
+            return False, None
         child = ctx.nodes.get(e["to"])
         parent = ctx.nodes.get(e["from"])
         if not child or child.get("status") != "NEW":
@@ -1907,10 +1995,14 @@ def _commit_parent(ctx: BuildContext, cn: int, commit: str) -> tuple[str, str]:
 
 
 def _commit_parent_lookup(ctx: BuildContext, cn: int, commit: str) -> tuple[str, str]:
+    """(sha, subject) of the first parent; every parent of a merge
+    commit goes into ctx.merge_parents."""
     info = ctx.client.rest.get(f"/changes/{cn}/revisions/{commit}/commit")
     parents = (info or {}).get("parents") or []
     if not parents:
         return "", ""
+    if len(parents) > 1 and hasattr(ctx, "merge_parents"):
+        ctx.merge_parents[commit] = [p.get("commit", "") for p in parents]
     return parents[0].get("commit", ""), parents[0].get("subject", "")
 
 
@@ -2017,10 +2109,17 @@ def _stack_context(
                 parent_sha, parent_subject = _commit_parent(ctx, child, commit)
                 if not parent_sha:
                     break
+                # a merge change never lands: on through its first parent
+                merge = getattr(ctx, "merge_parents", {}).get(parent_sha)
+                if merge:
+                    if len(merge) >= OCTOPUS:
+                        break
+                    parent_sha, parent_subject = merge[0], ""
                 owner = _commit_owner(ctx, parent_sha)
                 if owner is None:
                     if parent_sha not in master_ids:
-                        if not parent_subject and child > 0:
+                        # past a merge the lookup would name the merge
+                        if not parent_subject and child > 0 and not merge:
                             _, parent_subject = _commit_parent_lookup(
                                 ctx, child, commit)
                         master_ids[parent_sha] = -(len(master_ids) + 1)
@@ -2279,12 +2378,89 @@ def _drop_private(ctx: BuildContext) -> int:
     return len(private)
 
 
+def _collapse_merges(ctx: BuildContext) -> int:
+    """Take the merge changes out of the graph. A merge change (an open
+    or abandoned change whose current commit has two parents, uploaded
+    so a change can be built on two series; 71781 merges 71291 and
+    71288 for 69870) never lands: its child gets an edge from the
+    change of each merge parent that is in the graph instead, marked
+    `merge`, and an `on_merge` note ({"cn", "parents"}). An octopus
+    merge (three or more parents, a test build) goes with all its
+    edges; its children get none from it. Returns the number removed."""
+    merges = {
+        cn: ctx.merge_parents[n["current_commit"]] for cn, n in ctx.nodes.items()
+        if n.get("status") != "MERGED" and n.get("current_commit") in ctx.merge_parents
+    }
+    if not merges:
+        return 0
+    commit_of = {(cn, ps): h for h, (cn, ps) in ctx.commit_to_change_ps.items()
+                 if cn in merges}
+
+    def sides(commit: str, depth: int = 0) -> list[tuple[str, tuple[int, int] | None]]:
+        """(commit, its (change, patchset)) per merge parent, a merge
+        change among them standing for its own parents."""
+        out: list[tuple[str, tuple[int, int] | None]] = []
+        for p in ctx.merge_parents.get(commit, []):
+            owner = ctx.commit_to_change_ps.get(p)
+            if owner and owner[0] in merges and depth < 10:
+                if len(merges[owner[0]]) < OCTOPUS:
+                    out += sides(p, depth + 1)
+            else:
+                out.append((p, owner))
+        return out
+
+    added: list[dict[str, Any]] = []
+    for m in sorted(merges):
+        if len(merges[m]) >= OCTOPUS:
+            continue
+        for e in [e for e in ctx.edges if e["from"] == m and e["to"] not in merges]:
+            child = ctx.nodes.get(e["to"])
+            commit = commit_of.get((m, e["parent_patchset"]), "")
+            if commit not in ctx.merge_parents:
+                if commit in ctx.revision_parents:
+                    continue  # it sits on a patchset of m that is no merge
+                commit = ctx.nodes[m]["current_commit"]  # that patchset is not known
+            parents = sides(commit)
+            if e["child_patchset"] == child.get("current_patchset"):
+                child["on_merge"] = {"cn": m, "parents": [
+                    o[0] if o else getattr(ctx, "merge_side_owner", {}).get(c)
+                    for c, o in parents]}
+            for _c, owner in parents:
+                if owner is None or owner[0] not in ctx.nodes or owner[0] in merges:
+                    continue
+                edge = _make_edge(owner[0], owner[1], ctx.nodes[owner[0]]["current_patchset"],
+                                  e["to"], e["child_patchset"], e["child_latest"])
+                edge["merge"] = m
+                added.append(edge)
+    for m in merges:
+        ctx.collapsed_merges[m] = ctx.nodes[m]["status"]
+        del ctx.nodes[m]
+    gone = set(merges)
+    new = {(e["from"], e["to"]) for e in added}
+    ctx.edges = [e for e in ctx.edges if e["from"] not in gone and e["to"] not in gone
+                 and (e["from"], e["to"]) not in new]
+    seen: set[tuple[int, int]] = set()
+    for e in added:
+        if (e["from"], e["to"]) not in seen:
+            seen.add((e["from"], e["to"]))
+            ctx.edges.append(e)
+    ctx.seen_edges = {p for p in ctx.seen_edges if p[0] not in gone and p[1] not in gone} | seen
+    ctx.raw_entries = [e for e in ctx.raw_entries if e.get("cn") not in gone]
+    for g in ctx.separate_groups:
+        g["node_ids"] = [cn for cn in g["node_ids"] if cn not in gone]
+    ctx.separate_groups = [g for g in ctx.separate_groups if g["node_ids"]]
+    return len(merges)
+
+
 def _assemble_payload(ctx: BuildContext) -> dict[str, Any]:
     """Flatten the accumulated build state into the final dict shape
     consumed by `render.generate_html`."""
     dropped = _drop_private(ctx)
     if dropped and ctx.logger is not None:
         ctx.logger.note(f"{dropped} private change(s) left out")
+    collapsed = _collapse_merges(ctx)
+    if collapsed and ctx.logger is not None:
+        ctx.logger.note(f"{collapsed} merge change(s) left out: they never land")
     # Merged-trunk promotion runs BEFORE the separate-chain builder
     # so chains are constructed over the in-flight pool only —
     # nodes promoted into the main series no longer appear as
@@ -2447,6 +2623,8 @@ def _check_conflicts(ctx: BuildContext, repo: Repo) -> dict[str, Any]:
             owners[h] = (cn, ctx.nodes[cn]["status"])
         elif cn in ctx.external_merged_submitted:
             owners[h] = (cn, "MERGED")
+        elif cn in getattr(ctx, "collapsed_merges", {}):
+            owners[h] = (cn, ctx.collapsed_merges[cn])
 
     def get(path: str) -> Any:
         return ctx.client.rest.get(path)
@@ -2486,7 +2664,8 @@ def _add_conflicts(ctx: BuildContext, repo: Repo, payload: dict[str, Any],
         return
     payload["conflicts"] = conflicts
     failing = [r for r in conflicts["results"].values() if r["status"] == "conflict"]
-    on_branch = sum(1 for r in failing if "base" not in r and "parent" not in r)
+    on_branch = sum(1 for r in failing
+                    if "base" not in r and "parent" not in r and "merge_conflict" not in r)
     logger.done(
         f"{len(failing)} do not apply ({on_branch} conflict with {ctx.branch}),"
         f" {len(conflicts['pairs'])} conflicting pairs"
@@ -2781,6 +2960,9 @@ def build_graph(
         _fetch_ci_and_comments(ctx, sep_cns)
     else:
         logger.done("none")
+    sides = _discover_merge_sides(ctx)
+    if sides:
+        logger.note(f"+{sides} in-flight change(s) under merge changes")
 
     payload = _assemble_payload(ctx)
     if name:

@@ -1208,7 +1208,10 @@ or hashtags. The argument may be a change or a JIRA ticket (LU-18222),
 which picks the anchor change itself. Opens it in a browser unless
 --no-open; -o saves it. --conflicts REPO trial-merges the in-flight
 changes in a local clone. Unlike 'series-status', which follows one
-linear chain, this shows the whole topology.
+linear chain, this shows the whole topology. A merge change (two
+parents, built only so a change can stand on two series) is not drawn:
+the change on it gets an edge from each merge parent's change and an
+on_merge note; an octopus merge is dropped with its edges.
 """,
         "examples": [
             {

@@ -365,6 +365,17 @@ includes:
   rebased elsewhere (`ps35 (old ps16)` — pure history). Each node is
   drawn with one incoming edge, from the parent it is placed next to:
   the parent of its current patchset when that is in the graph.
+- **Merge changes** (an open or abandoned change whose commit has two
+  parents, built only so a change can stand on two series; it never
+  lands) are not drawn and count nowhere. The change on one gets an
+  edge from the change of each merge parent that is in the graph
+  (`merge` names the merge on the edge, labelled "via #N"), the one
+  not placing it dotted, and `on_merge` {cn, parents}: its panel and
+  tooltip say "on merge #71781 (#71291 + #71288; never lands)". An
+  in-flight change under a merge parent that no search found joins as
+  an unrelated parent (dimmed, counted nowhere). An octopus merge (three or more parents, a test build) is dropped with
+  all its edges; the changes on it hang off the trunk by date like any
+  change standing on nothing.
 - **Separate-series trees** for patches sharing the anchor's topic or
   hashtags. Each group gets its own distinctive border when it's not
   wired back into the main chain by a cross-group edge.
@@ -491,7 +502,11 @@ includes:
   The results are in the payload as `conflicts` (`tip`, `results` per
   change with `parent` / `base` for those two causes, `pairs`, and
   `next` for master-next, `with` naming the queued patch); a collision
-  with a queued patch in the graph is a dashed red edge. Nothing is
+  with a queued patch in the graph is a dashed red edge. A change on a
+  merge change lands after the in-flight series under each of its
+  parents (see "Merge changes" under `gc conflicts`): its result
+  carries `on_merge`, and `merge_conflict` when the series do not land
+  on each other ("✗ series under merge #N conflict"). Nothing is
   counted in the stats. Needs git 2.40 or newer. A few seconds on the portal graphs, mostly the fetch.
   When the trial merges cannot run -- the remote will not give the
   branch (an internal project fetched without credentials) or cannot be
