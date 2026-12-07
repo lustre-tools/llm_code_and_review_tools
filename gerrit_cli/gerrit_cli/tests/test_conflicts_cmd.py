@@ -45,9 +45,9 @@ class FakeRest:
             age_days=1, status="NEW", owner=OWNER):
         revs = {}
         for p in patches:
-            parent = _git(self.gerrit.path, "rev-parse", f"{p.commit}^")
+            parents = _git(self.gerrit.path, "rev-parse", f"{p.commit}^@").split()
             revs[p.commit] = {"_number": p.ps, "commit": {
-                "parents": [{"commit": parent}], "subject": f"change {cn}",
+                "parents": [{"commit": c} for c in parents], "subject": f"change {cn}",
                 "message": f"change {cn}\n\nChange-Id: {change_id(cn)}\n"}}
         cur = patches[-1]
         self.changes[cn] = {
@@ -64,7 +64,7 @@ class FakeRest:
         if m := re.fullmatch(r"/changes/(\d+)/revisions/current/related", path):
             return self._related(int(m[1]))
         if m := re.fullmatch(r"/changes/(\d+)\?.*", path):
-            return self._out(self.changes[int(m[1])], all_revs=False)
+            return self._out(self.changes[int(m[1])], all_revs="ALL_REVISIONS" in path)
         if path.startswith("/changes/?"):
             q = unquote(re.search(r"[?&]q=([^&]*)", path)[1])
             return [self._out(c, "ALL_REVISIONS" in path)
@@ -109,18 +109,23 @@ class FakeRest:
                 "status": c["status"], "change_id": c["change_id"],
                 "commit": {"commit": sha, "parents": rev["commit"]["parents"]}}
 
+    @staticmethod
+    def _parents(c, sha):
+        return [p["commit"] for p in c["revisions"][sha]["commit"]["parents"]]
+
     def _related(self, cn):
         owner = {sha: c for c in self.changes.values() for sha in c["revisions"]}
         c = self.changes[cn]
-        below, sha = [], c["revisions"][c["current_revision"]]["commit"]["parents"][0]["commit"]
-        while sha in owner:
-            below.append(self._entry(owner[sha], sha))
-            sha = owner[sha]["revisions"][sha]["commit"]["parents"][0]["commit"]
+        below, todo = [], self._parents(c, c["current_revision"])
+        while todo:  # every parent, so a merge brings both sides
+            sha = todo.pop(0)
+            if sha in owner and all(e["commit"]["commit"] != sha for e in below):
+                below.append(self._entry(owner[sha], sha))
+                todo += self._parents(owner[sha], sha)
         above, mine = [], set(c["revisions"])
         while True:
             kids = [k for k in self.changes.values()
-                    if k["revisions"][k["current_revision"]]["commit"]["parents"][0]["commit"]
-                    in mine]
+                    if set(self._parents(k, k["current_revision"])) & mine]
             if not kids:
                 break
             above[:0] = [self._entry(k, k["current_revision"]) for k in kids]

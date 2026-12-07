@@ -12,6 +12,12 @@ Where a change sits does not matter: two changes collide only when they
 do not land together. A target that does not land on the tip is paired
 with nothing until it is rebased.
 
+A merge change (a merge commit uploaded so that a change can be built
+on two series) never lands: it is no candidate, and a target or
+candidate on one stands on both series, the in-flight changes under
+each of its parents. An octopus merge (three or more parents, a test
+build) is ignored. The engine lands such a stack series by series.
+
 run_conflicts runs the steps in order: open target -> related changes
 and branch tips -> uploaded focus stack -> branch and -next (fetched with that stack)
 -> local focus stack -> candidate selection -> engine -> older parent
@@ -22,7 +28,7 @@ from __future__ import annotations
 
 import os
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import quote
@@ -40,6 +46,8 @@ from ..conflict_candidates import (
 from ..conflict_human import render as render_human, use_color
 from ..conflict_report import Checked, compact, report, target_tier
 from ..conflicts import (
+    MERGE_REASON,
+    OCTOPUS,
     ConflictCheckError,
     ConflictRepoError,
     Patch,
@@ -75,6 +83,17 @@ def _current(change: dict[str, Any]) -> tuple[str, int, str]:
     rev = (change.get("revisions") or {}).get(sha) or {}
     parents = (rev.get("commit") or {}).get("parents") or []
     return sha, rev.get("_number", 0), parents[0].get("commit", "") if parents else ""
+
+
+def _parents(change: dict[str, Any]) -> list[str]:
+    """Every parent commit of the current revision."""
+    rev = (change.get("revisions") or {}).get(change.get("current_revision") or "") or {}
+    return [p.get("commit", "") for p in (rev.get("commit") or {}).get("parents") or []]
+
+
+def _entry_parents(entry: dict[str, Any]) -> list[str]:
+    """Every parent commit of a /related entry."""
+    return [p.get("commit", "") for p in entry["commit"].get("parents") or []]
 
 
 def _query(client: Any, q: str, options: str = _OPTIONS) -> list[dict[str, Any]]:
@@ -121,15 +140,22 @@ def _fetch(repo: Repo, remote: str, refs: dict[str, str]) -> None:
 
 
 def _ancestors(client: Any, project: str, branch: str, changes: dict[int, dict[str, Any]],
-               known: set[int], owners: dict[str, tuple[int, str]]) -> dict[int, dict[str, Any]]:
-    """The in-flight changes `changes` stand on, transitively, that are
-    not in `known`. Every revision seen goes into `owners`."""
+               known: set[int], owners: dict[str, tuple[int, str]],
+               merges: dict[int, list[str]] | None = None,
+               start: set[str] | None = None) -> dict[int, dict[str, Any]]:
+    """The in-flight changes `changes` (and the commits `start`) stand
+    on, transitively, that are not in `known`. Every revision seen goes
+    into `owners`. A merge change is walked through, not found: its
+    current parents go into `merges`; an octopus merge is not walked."""
     found: dict[int, dict[str, Any]] = {}
     known = set(known) | set(changes)
-    todo = {p for c in changes.values() if (p := _current(c)[2])}
+    merges = {} if merges is None else merges
+    todo = {p for c in changes.values() if len(ps := _parents(c)) < OCTOPUS for p in ps if p}
+    todo |= start or set()
+    force = set(start or ())  # looked up even when their owner is known
     seen: set[str] = set()
     for _ in range(_MAX_DEPTH):
-        shas = sorted(s for s in todo if s not in seen and s not in owners)
+        shas = sorted(s for s in todo if s not in seen and (s not in owners or s in force))
         if not shas:
             break
         seen.update(shas)
@@ -142,6 +168,13 @@ def _ancestors(client: Any, project: str, branch: str, changes: dict[int, dict[s
                     or c.get("branch") != branch or cn in known):
                 continue
             known.add(cn)
+            parents = _parents(c)
+            if len(parents) >= OCTOPUS:
+                continue
+            if len(parents) == 2:
+                merges[cn] = parents
+                todo.update(parents)
+                continue
             found[cn] = c
             if parent := _current(c)[2]:
                 todo.add(parent)
@@ -150,41 +183,62 @@ def _ancestors(client: Any, project: str, branch: str, changes: dict[int, dict[s
 
 def _target_stack(client: Any, change: dict[str, Any], related: list[dict[str, Any]],
                   owners: dict[str, tuple[int, str]], patchsets: _Patchsets,
+                  own_merges: set[int] | None = None,
                   ) -> tuple[list[Patch], dict[int, dict[str, Any]]]:
     """The uploaded target and its in-flight parents, bottom first (not
     fetched: _branch fetches them with the branch). Below the related
     list's chain come the changes the bottom parent's current patchset
     stands on: the engine picks that patchset, so its parents are part
-    of the stack whether or not the target's chain has them."""
+    of the stack whether or not the target's chain has them. A merge
+    change in the chain stands for the chains under each of its
+    parents, one after the other; an octopus merge for nothing."""
     cn = change["_number"]
     by_sha = {e["commit"]["commit"]: e for e in related}
-    below: list[int] = []
-    sha = _current(change)[2]
-    while sha in by_sha and by_sha[sha].get("status") == "NEW" \
-            and by_sha[sha]["_change_number"] != cn:
-        e = by_sha[sha]
-        below.append(e["_change_number"])
-        parents = e["commit"].get("parents") or []
-        sha = parents[0]["commit"] if parents else ""
-    below.reverse()
+    bottoms: list[int] = []
+
+    def walk(sha: str, depth: int) -> list[int]:
+        chain: list[int] = []
+        while sha in by_sha and by_sha[sha].get("status") == "NEW" \
+                and by_sha[sha]["_change_number"] != cn:
+            e = by_sha[sha]
+            parents = _entry_parents(e)
+            if len(parents) >= 2:
+                under: list[int] = []
+                if len(parents) < OCTOPUS and depth < _MAX_DEPTH:
+                    if own_merges is not None:
+                        own_merges.add(e["_change_number"])
+                    for p in parents:
+                        under += [n for n in walk(p, depth + 1) if n not in under]
+                return under + chain[::-1]
+            chain.append(e["_change_number"])
+            sha = parents[0] if parents else ""
+        if chain:
+            bottoms.append(chain[-1])
+        return chain[::-1]
+
+    below = walk(_current(change)[2], 0)
     details = {c["_number"]: c for c in _query(client, " OR ".join(f"change:{n}" for n in below))} \
         if below else {}
     for d in details.values():
         patchsets.add_change(d)
     in_chain = {e["_change_number"]: e["commit"]["commit"] for e in related}
-    bottom = details.get(below[0]) if below else None
-    # the chain already goes below the patchset it names
-    if bottom is not None and _current(bottom)[0] != in_chain.get(below[0]):
+    merges: dict[int, list[str]] = {}
+    for b in dict.fromkeys(bottoms):
+        bottom = details.get(b)
+        # the chain already goes below the patchset it names
+        if bottom is None or _current(bottom)[0] == in_chain.get(b):
+            continue
         found = _ancestors(client, change["project"], change["branch"],
-                           {bottom["_number"]: bottom}, set(below) | {cn}, owners)
-        deeper, cur = [], bottom
-        while (o := owners.get(_current(cur)[2])) and o[0] in found and o[0] not in deeper:
-            deeper.append(o[0])
-            cur = found[o[0]]
+                           {b: bottom}, set(below) | {cn}, owners, merges)
+        if own_merges is not None:
+            own_merges.update(merges)
+        deeper = [n for n in _stands_on(b, {**found, b: bottom}, owners, merges)
+                  if n not in below]
         for n in deeper:
             details[n] = found[n]
             patchsets.add_change(found[n])
-        below[:0] = deeper[::-1]
+        at = below.index(b)
+        below[at:at] = deeper[::-1]
     patches = []
     for n in below:
         if n in details:
@@ -199,8 +253,30 @@ def _target_stack(client: Any, change: dict[str, Any], related: list[dict[str, A
     return patches, details
 
 
+def _local_commits(repo: Repo, tip: str, sha: str) -> list[str]:
+    """The commits from the branch to `sha` along first parents, bottom
+    first, the commits under a merge's other parents right before it."""
+    out: list[str] = []
+    seen: set[str] = set()
+
+    def walk(head: str, depth: int) -> None:
+        commits = [c for c in repo.first_parent_range(tip, head) if c not in seen]
+        seen.update(commits)
+        parents = repo.parents(commits)
+        for c in commits:
+            ps = parents.get(c) or []
+            if 2 <= len(ps) < OCTOPUS and depth < _MAX_DEPTH:
+                for p in ps[1:]:
+                    walk(p, depth + 1)
+            out.append(c)
+
+    walk(sha, 0)
+    return out
+
+
 def _local_stack(client: Any, repo: Repo, remote: str, change: dict[str, Any], commit: str,
                  tip: str, owners: dict[str, tuple[int, str]], patchsets: _Patchsets,
+                 own_merges: set[int] | None = None,
                  ) -> tuple[list[Patch], dict[int, dict[str, Any]]]:
     """The local commit and the changes below it, bottom first. A commit
     without an open change of its own belongs to the change above it,
@@ -208,12 +284,22 @@ def _local_stack(client: Any, repo: Repo, remote: str, change: dict[str, Any], c
     target whose local commit is an older patchset of it is its current
     patchset instead, the commit above standing on the older one as on
     Gerrit; a local commit that is no patchset stays (the user edits
-    that change too)."""
+    that change too).
+
+    A merge commit is no change's, whatever its Change-Id says: the
+    commits under each of its parents come first, the first parent's
+    then the second's, and the commit above it stands on it. Commits
+    without a change of their own directly under a merge belong to no
+    change, so their edits are not tried; a parent that only they reach
+    is a base off the branch."""
     cn, project, branch = change["_number"], change["project"], change["branch"]
     sha = repo.rev_parse(commit)
     if sha is None:
         raise ConflictRepoError(f"{commit}: not in {repo.path}")
-    local = repo.first_parent_range(tip, sha)
+    if len(repo.parents([sha]).get(sha) or []) > 1:
+        raise ConflictRepoError(f"{commit} is a merge commit; merges never land: pass the "
+                                f"commit of change {cn}")
+    local = _local_commits(repo, tip, sha)
     msgs = repo.messages(local)
     ids = sorted({cid for _subject, cid in msgs.values() if cid})
     by_id: dict[str, dict[str, Any]] = {}
@@ -224,10 +310,21 @@ def _local_stack(client: Any, repo: Repo, remote: str, change: dict[str, Any], c
                  if c.get("status") == "NEW"}
         for c in by_id.values():
             patchsets.add_change(c)
-    start = (repo.parents(local[:1]).get(local[0]) or [""])[0] if local else ""
+    of = repo.parents(local)
     groups: list[list[Any]] = []  # [change, commit, base], bottom first
-    run_base = start
+    run_base, prev = "", None
     for c in local:
+        first = (of.get(c) or [""])[0]
+        if first != prev:  # the bottom of a series
+            run_base = first
+        prev = c
+        if len(of.get(c) or []) > 1:
+            if (merge := by_id.get(msgs.get(c, ("", ""))[1])) is not None:
+                owners[c] = (merge["_number"], "NEW")
+                if own_merges is not None:
+                    own_merges.add(merge["_number"])
+            run_base = c
+            continue
         found = by_id.get(msgs.get(c, ("", ""))[1])
         if found is None:
             continue
@@ -284,6 +381,12 @@ class _Around:
     patchsets: _Patchsets
     children: list[Patch]
     child_base: dict[int, str]  # child -> the commit it stands on
+    # the merge changes in the target's stack or above it: never
+    # candidates
+    merges: set[int] = field(default_factory=set)
+    # the other parents of the merges a child stands on: the changes
+    # under them land before the child
+    merge_sides: set[str] = field(default_factory=set)
 
 
 @dataclass
@@ -306,7 +409,26 @@ def _open_target(client: Any, change: str) -> tuple[int, dict[str, Any]]:
     if target.get("status") != "NEW":
         raise ConflictRepoError(f"change {cn} is {target.get('status')}; only an open "
                                 "change can be checked")
+    if len(_parents(target)) > 1:
+        raise ConflictRepoError(_merge_refusal(client, cn, len(_parents(target))))
     return cn, target
+
+
+def _merge_refusal(client: Any, cn: int, parents: int) -> str:
+    """Why a merge change is not checked, and the open changes on top of
+    it (on any of its patchsets) to check instead."""
+    revisions = set((client.rest.get(f"/changes/{cn}?o=ALL_REVISIONS") or {})
+                    .get("revisions") or {})
+    related = (client.rest.get(f"/changes/{cn}/revisions/current/related") or {}) \
+        .get("changes") or []
+    children = sorted({e["_change_number"] for e in related
+                       if e.get("status") == "NEW" and e["_change_number"] != cn
+                       and len(_entry_parents(e)) == 1
+                       and _entry_parents(e)[0] in revisions})
+    what = "a merge change" if parents < OCTOPUS else f"an octopus merge ({parents} parents)"
+    on_top = (f"Run it on the change on top of it: {', '.join(map(str, children))}"
+              if children else "No open change is on top of it")
+    return f"{cn} is {what}; merges never land. {on_top}"
 
 
 def _related_and_tips(client: Any, repo: Repo, remote: str, cn: int, target: dict[str, Any]
@@ -381,9 +503,11 @@ def _around(get: Any, cn: int, target: dict[str, Any], related: list[dict[str, A
     owners[_current(target)[0]] = (cn, target.get("status", ""))
     patchsets.add_change(target)
     at = next((i for i, e in enumerate(related) if e.get("_change_number") == cn), 0)
-    above = [e for e in reversed(related[:at]) if e.get("status") == "NEW"]
-    children = [Patch(e["_change_number"], e["_revision_number"], e["commit"]["commit"])
-                for e in above]
+    every = list(reversed(related[:at]))
+    sides: set[str] = set()
+    above_merges: set[int] = set()
+    above = [e for e in every if e.get("status") == "NEW"
+             and len(_entry_parents(e)) < OCTOPUS]
     # a child on an older patchset of the change below it: the related
     # list only has the patchsets in the chain
     loose = sorted({p["commit"] for e in above for p in e["commit"].get("parents") or []}
@@ -392,9 +516,27 @@ def _around(get: Any, cn: int, target: dict[str, Any], related: list[dict[str, A
         for h in c.get("revisions") or {}:
             owners[h] = (c.get("_number", 0), c.get("status", ""))
         patchsets.add_change(c)
+    if any(len(_entry_parents(e)) > 1 for e in every):
+        # through a merge change, which never lands itself, only; an
+        # octopus merge holds nothing of the target's
+        mine, above = {cn}, []
+        for e in every:
+            parents = _entry_parents(e)
+            if len(parents) >= OCTOPUS or not any(
+                    (owners.get(p) or (0, ""))[0] in mine for p in parents):
+                continue
+            mine.add(e["_change_number"])
+            if len(parents) == 1 and e.get("status") == "NEW":
+                above.append(e)
+            elif len(parents) > 1:
+                sides.update(p for p in parents if (owners.get(p) or (0, ""))[0] not in mine)
+                above_merges.add(e["_change_number"])
+    children = [Patch(e["_change_number"], e["_revision_number"], e["commit"]["commit"])
+                for e in above]
     child_base = {e["_change_number"]: (e["commit"].get("parents") or [{}])[0].get("commit", "")
                   for e in above}
-    return _Around(related, owners, patchsets, children, child_base)
+    return _Around(related, owners, patchsets, children, child_base, merges=above_merges,
+                   merge_sides=sides)
 
 
 def _focus(client: Any, br: _Branch, target: dict[str, Any], commit: str | None,
@@ -403,7 +545,7 @@ def _focus(client: Any, br: _Branch, target: dict[str, Any], commit: str | None,
     """`uploaded`: _target_stack's result, for the uploaded target."""
     if commit:
         stack, parents_detail = _local_stack(client, br.repo, br.remote, target, commit, br.tip,
-                                             ar.owners, ar.patchsets)
+                                             ar.owners, ar.patchsets, ar.merges)
     else:
         assert uploaded is not None
         stack, parents_detail = uploaded
@@ -416,10 +558,11 @@ def _focus(client: Any, br: _Branch, target: dict[str, Any], commit: str | None,
 
 def _query_step(client: Any, br: _Branch, paths: list[str], own: set[int], with_: list[int],
                 max_age: int, sel: Selection) -> None:
-    """The open changes on the target's files, plus the --with ones."""
+    """The open changes on the target's files, plus the --with ones. An
+    octopus merge is a test build: never a candidate, never listed."""
     sel.found = {c["_number"]: c for c in query_candidates(
         client, br.project, br.branch, paths, max_age, frozenset(br.queued_ids), sel.ranks)
-        if c["_number"] not in own}
+        if c["_number"] not in own and len(_parents(c)) < OCTOPUS}
     sel.forced = set(with_ or []) - own
     sel.skipped = [{"cn": n, "reason": "own stack"} for n in sorted(set(with_ or []) & own)]
     if sel.forced - set(sel.found):
@@ -437,6 +580,9 @@ def _tier_step(target: dict[str, Any], queued_ids: set[str], max_age: int, now: 
                sel: Selection) -> None:
     """A tier for each found change, or the reason it is dropped."""
     for n in sorted(sel.found):
+        if len(_parents(sel.found[n])) > 1:
+            sel.skipped.append({"cn": n, "reason": MERGE_REASON})
+            continue
         tier, reason = classify(sel.found[n], target, queued_ids, max_age, now, sel.ranks)
         if tier is None and n in sel.forced:
             tier = "other"
@@ -446,16 +592,27 @@ def _tier_step(target: dict[str, Any], queued_ids: set[str], max_age: int, now: 
             sel.tiers[n] = tier
 
 
-def _stands_on(n: int, every: dict[int, dict[str, Any]],
-               owners: dict[str, tuple[int, str]]) -> list[int]:
-    """The changes of `every` that change `n` stands on, nearest first."""
-    out, cur = [], n
-    while True:
-        o = owners.get(_current(every[cur])[2])
-        if o is None or o[0] not in every or o[0] in out or o[0] in (n, cur):
-            return out
-        cur = o[0]
-        out.append(cur)
+def _stands_on(n: int, every: dict[int, dict[str, Any]], owners: dict[str, tuple[int, str]],
+               merges: dict[int, list[str]] | None = None) -> list[int]:
+    """The changes of `every` that change `n` stands on, nearest first;
+    a merge change (in `merges`: its parents) stands for the changes
+    under each of its parents, one parent after the other."""
+    out: list[int] = []
+
+    def down(sha: str, depth: int) -> None:
+        o = owners.get(sha)
+        while o is not None:
+            if merges and o[0] in merges:
+                for p in merges[o[0]] if depth < _MAX_DEPTH else []:
+                    down(p, depth + 1)
+                return
+            if o[0] not in every or o[0] in out or o[0] == n:
+                return
+            out.append(o[0])
+            o = owners.get(_current(every[o[0]])[2])
+
+    down(_current(every[n])[2], 0)
+    return out
 
 
 def _stacked_step(client: Any, br: _Branch, target: dict[str, Any], own: set[int],
@@ -466,14 +623,15 @@ def _stacked_step(client: Any, br: _Branch, target: dict[str, Any], own: set[int
     tiered = {n: sel.found[n] for n in sel.tiers}
     for n, c in tiered.items():
         owners[_current(c)[0]] = (n, "NEW")
-    ancestors = _ancestors(client, br.project, br.branch, tiered, own, owners)
+    merges: dict[int, list[str]] = {}
+    ancestors = _ancestors(client, br.project, br.branch, tiered, own, owners, merges)
     sel.every = {**ancestors, **tiered}
     for n in ancestors:
         if n not in sel.tiers:
             tier = classify(ancestors[n], target, br.queued_ids, _NEVER_STALE, now, sel.ranks)[0]
             sel.ancestor_tiers[n] = tier or "other"
     for n in sorted(sel.tiers):
-        chain = _stands_on(n, sel.every, owners)
+        chain = _stands_on(n, sel.every, owners, merges)
         if n not in sel.forced and sel.tiers[n] != "frozen":
             reason = next(((a, r) for a in chain
                            if (r := classify(sel.every[a], target, br.queued_ids,
@@ -487,7 +645,8 @@ def _stacked_step(client: Any, br: _Branch, target: dict[str, Any], own: set[int
         else:
             sel.kept.append(n)
     sel.skipped.sort(key=lambda s: s["cn"])
-    sel.needed = {a for n in sel.kept for a in _stands_on(n, sel.every, owners)} | set(sel.kept)
+    sel.needed = {a for n in sel.kept
+                  for a in _stands_on(n, sel.every, owners, merges)} | set(sel.kept)
 
 
 def _select(client: Any, br: _Branch, target: dict[str, Any], focus: _Focus, ar: _Around,
@@ -495,7 +654,7 @@ def _select(client: Any, br: _Branch, target: dict[str, Any], focus: _Focus, ar:
             ranks: Ranks) -> Selection:
     """query -> drop the own stack -> tier -> drop what stands on a
     change that needs a new patchset -> park "other" without --all."""
-    own = set(focus.cns) | {p.cn for p in ar.children}
+    own = set(focus.cns) | {p.cn for p in ar.children} | ar.merges
     sel = Selection(ranks=ranks)
     _query_step(client, br, focus.paths, own, with_, max_age, sel)
     _tier_step(target, br.queued_ids, max_age, now, sel)
@@ -508,6 +667,11 @@ def _try(client: Any, br: _Branch, focus: _Focus, ar: _Around, sel: Selection,
     get = client.rest.get
     patches = focus.stack + ar.children + [
         Patch(n, _current(sel.every[n])[1], _current(sel.every[n])[0]) for n in sorted(sel.needed)]
+    if ar.merge_sides:
+        known = {p.cn for p in patches}
+        sides = _ancestors(client, br.project, br.branch, {}, known, ar.owners,
+                           start=ar.merge_sides)
+        patches += [Patch(n, _current(c)[1], _current(c)[0]) for n, c in sorted(sides.items())]
     return check_conflicts(
         br.repo, br.remote, br.branch, patches, ar.owners, lookup=commit_lookup(get),
         next_branch=br.next_branch, change_lookup=change_id_lookup(get, br.project, br.branch),
@@ -576,7 +740,7 @@ def run_conflicts(client: Any, repo_path: str, change: str, commit: str | None, 
     related, heads = _related_and_tips(client, repo, remote, cn, target)
     ar = _around(client.rest.get, cn, target, related)
     uploaded = None if commit else _target_stack(client, target, ar.related, ar.owners,
-                                                 ar.patchsets)
+                                                 ar.patchsets, ar.merges)
     br = _branch(repo, remote, target, heads,
                  {p.commit: change_ref(p.cn, p.ps) for p in uploaded[0]} if uploaded else {})
     focus = _focus(client, br, target, commit, ar, uploaded)
@@ -588,7 +752,8 @@ def run_conflicts(client: Any, repo_path: str, change: str, commit: str | None, 
     tiers_of_parents = {n: target_tier(d, br.queued_ids, ranks)
                         for n, d in focus.parents_detail.items()}
     base = base_info(br.repo, {p.cn: p for p in focus.stack}, focus.cns, result["tip"],
-                     tiers_of_parents)
+                     tiers_of_parents, result,
+                     lambda c: (ar.owners.get(c) or ar.patchsets.of.get(c) or (None,))[0])
     uploaded, ps, _ = _current(target)
     chk = Checked(target, cn, ps, uploaded, focus.stack, [p.cn for p in ar.children],
                   br.queued_ids, result, on_branch, outdated, old, ar.patchsets.current, base,

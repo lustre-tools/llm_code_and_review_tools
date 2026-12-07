@@ -183,6 +183,9 @@ def _rebase_info(chk: Checked) -> dict[str, Any]:
     while res.get(str(stuck), {}).get("status") == "blocked" and stuck not in seen:
         seen.add(stuck)
         stuck = res[str(stuck)].get("by", stuck)
+    if mc := res.get(str(stuck), {}).get("merge_conflict"):
+        return {"rebase_cause": "merge", "merge_conflict": _merge_conflict(
+            res[str(stuck)], mc, stuck if stuck != chk.cn else None)}
     parent = res.get(str(stuck), {}).get("parent")
     out: dict[str, Any] = {"rebase_cause": "parent" if parent else "branch"}
     if parent:
@@ -192,6 +195,20 @@ def _rebase_info(chk: Checked) -> dict[str, Any]:
         if stuck != chk.cn:
             onto["for"] = stuck
         out["rebase_onto"] = onto
+    return out
+
+
+def _merge_conflict(res: dict[str, Any], mc: dict[str, Any], for_: int | None
+                    ) -> dict[str, Any]:
+    """The series under a merge that do not land together: each in-flight
+    parent's series, bottom first, the change of a later series that
+    does not apply on the ones before it, and the files."""
+    out: dict[str, Any] = {
+        "merge": res["on_merge"]["cn"],
+        "series": [p["series"] for p in res["on_merge"]["parents"] if p.get("series")],
+        "at": mc["at"], "files": mc["files"]}
+    if for_ is not None:
+        out["for"] = for_
     return out
 
 

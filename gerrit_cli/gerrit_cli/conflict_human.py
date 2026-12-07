@@ -144,7 +144,9 @@ def _status(res: dict[str, Any]) -> str:
     if st == "error":
         return f"ERROR: {res.get('reason', 'unknown')}"
     line = st.upper() + _in_files(res)
-    if res.get("by"):
+    if res.get("merge_conflict"):
+        line += f" (the series under merge {(res.get('on_merge') or {}).get('cn') or '?'} conflict)"
+    elif res.get("by"):
         line += f" (blocked by {res['by']})"
     elif res.get("under"):
         line += f" (on top of its parent {res['under']})"
@@ -186,11 +188,38 @@ def _header(r: dict[str, Any], s: _Style) -> list[str]:
     return out
 
 
+def _merge_line(m: dict[str, Any]) -> str:
+    """A merge the stack stands on: its parents and what became of each."""
+    names = [str(p.get("cn") or "?") for p in m.get("parents") or []]
+    what = {"landed": "landed", "in-flight": "lands first",
+            "off-branch": "does not land (left out)"}
+    fates = []
+    for p in m.get("parents") or []:
+        who = ", ".join(map(str, p.get("series") or [])) or str(p.get("cn") or "?")
+        fates.append(f"{who} {what.get(p.get('status'), p.get('status') or '?')}")
+    merge = m.get("cn") or "(a local merge commit)"
+    return f"on merge {merge} ({' + '.join(names)}; never lands): {'; '.join(fates)}"
+
+
+def _series_clash(mc: dict[str, Any]) -> str:
+    """The needs-rebase line for series under a merge that conflict."""
+    series = mc.get("series") or []
+    at = mc.get("at")
+    i = next((i for i, x in enumerate(series) if at in x), len(series))
+    before = " + ".join(", ".join(map(str, x)) for x in series[:i]) or "the branch"
+    files = f" ({', '.join(mc['files'])})" if mc.get("files") else ""
+    line = (f"does not land: the series under merge {mc.get('merge') or '?'} conflict, "
+            f"{at} does not apply on {before}{files}")
+    return line + (f" (for {mc['for']})" if mc.get("for") else "")
+
+
 def _own_stack(r: dict[str, Any], s: _Style) -> list[str]:
     out: list[str] = []
     if r.get("status") == "needs-rebase":
         onto = r.get("rebase_onto")
-        if r.get("rebase_cause") == "parent" and onto:
+        if r.get("rebase_cause") == "merge" and r.get("merge_conflict"):
+            out.append(s(_series_clash(r["merge_conflict"]), "red"))
+        elif r.get("rebase_cause") == "parent" and onto:
             line = f"needs a rebase onto {onto['cn']}"
             if onto.get("ps") is not None:
                 line += f" PS{onto['ps']}"
@@ -216,6 +245,9 @@ def _own_stack(r: dict[str, Any], s: _Style) -> list[str]:
     stack = r.get("own_stack") or {}
     for kind in ("parents", "children"):
         for m in stack.get(kind) or []:
+            if m.get("merge"):
+                out.append(s(_merge_line(m), "dim"))
+                continue
             if m.get("status") == "clean":
                 continue
             line = (f"{kind[:-1] if kind == 'parents' else 'child'} {m.get('cn')}: "

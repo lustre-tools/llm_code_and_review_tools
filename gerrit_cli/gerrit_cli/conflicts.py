@@ -560,6 +560,11 @@ def check_conflicts(
             res["under"] = st.under[cn]
         if cn in st.merge:
             res["on_merge"] = st.merge[cn]
+            seen: set[int] = set()
+            for e in st.merge[cn]["parents"]:
+                if e["status"] == "in-flight" and "series" not in e:
+                    e["series"] = [z for z in st.stack.get(e["cn"]) or [e["cn"]] if z not in seen]
+                    seen.update(e["series"])
         # the bottom, or a change on a merge with a parent off the branch
         off = next((z for z in st.stack.get(cn) or [cn] if z in st.off_branch), None)
         if off is not None:
@@ -1155,27 +1160,67 @@ def _check_focus_pairs(repo: Repo, st: _State, focus: set[int], workers: int,
         return list(pool.map(one, todo)), already
 
 
+def _merge_entry(on_merge: dict[str, Any]) -> dict[str, Any]:
+    return {"cn": on_merge["cn"], "merge": True, "parents": on_merge["parents"]}
+
+
 def base_info(repo: Repo, patches: dict[int, Patch], focus_stack: list[int],
-              tip: str, tiers: dict[int, str]) -> dict:
+              tip: str, tiers: dict[int, str], result: dict | None = None,
+              owner_of: Callable[[str], int | None] | None = None) -> dict:
     """Whether the target stack sits on the branch and what a rebase
-    would move. The target is the top of focus_stack."""
-    bottom = patches[focus_stack[0]]
-    parents = [bottom.base] if bottom.base else repo.parents([bottom.commit]).get(bottom.commit)
-    base = parents[0] if parents else None
-    on_branch = base is not None and repo.is_ancestor(base, tip)
-    mb = repo.merge_base(base, tip) if base else ""
-    behind = repo.count(f"{mb}..{tip}") if mb else 0
-    below = [{"cn": cn, "tier": tiers.get(cn, "other")} for cn in focus_stack[:-1]]
-    moves = any(p["tier"] in ("frozen", "lands-first") for p in below)
+    would move. The target is the top of focus_stack. On a merge (its
+    on_merge in `result`), every series' base and every merge parent
+    outside the stack counts; `owner_of` names a commit's change."""
+    res = (result or {}).get("results", {})
+    below: list[dict[str, Any]] = []
+    merges = False
+    for cn in focus_stack:
+        if m := res.get(str(cn), {}).get("on_merge"):
+            below.append({**_merge_entry(m), "parents": [p["cn"] for p in m["parents"]]})
+            merges = True
+        if cn != focus_stack[-1]:
+            below.append({"cn": cn, "tier": tiers.get(cn, "other")})
+    if merges:
+        roots = _roots(repo, patches, focus_stack, tip, owner_of or (lambda _c: None))
+    else:
+        bottom = patches[focus_stack[0]]
+        parents = [bottom.base] if bottom.base else repo.parents([bottom.commit]).get(bottom.commit)
+        roots = parents[:1] if parents else []
+    on_branch = bool(roots) and all(repo.is_ancestor(r, tip) for r in roots)
+    behind = 0
+    for r in roots:
+        mb = repo.merge_base(r, tip)
+        behind = max(behind, repo.count(f"{mb}..{tip}") if mb else 0)
+    moves = any(p.get("tier") in ("frozen", "lands-first") for p in below)
     return {"on_branch": on_branch, "behind": behind, "parents": below,
             "rebase": "would move ready/queued parents" if moves else "possible"}
+
+
+def _roots(repo: Repo, patches: dict[int, Patch], focus_stack: list[int], tip: str,
+           owner_of: Callable[[str], int | None]) -> list[str]:
+    """The commits outside the stack its changes and merges stand on."""
+    members, roots = set(focus_stack), []
+    for cn in focus_stack:
+        p = patches[cn]
+        todo = [p.base] if p.base else list(repo.parents([p.commit]).get(p.commit) or [])
+        while todo:
+            c = todo.pop(0)
+            if owner_of(c) in members or c in roots:
+                continue
+            more = repo.parents([c]).get(c) or []
+            if 2 <= len(more) < OCTOPUS and not repo.is_ancestor(c, tip):
+                todo += more
+                continue
+            roots.append(c)
+    return roots
 
 
 def own_stack(result: dict, focus_stack: list[int], children: list[int],
               old: dict[int, dict] | None = None) -> dict:
     """How the target's own parents and children fare against the branch.
     `old`: change -> the older patchset of the change below it that it
-    sits on ({"of", "ps", "current"})."""
+    sits on ({"of", "ps", "current"}). A merge the stack stands on is
+    listed before the change on it ({"cn", "merge": true, "parents"})."""
     res = result["results"]
     old = old or {}
 
@@ -1186,9 +1231,16 @@ def own_stack(result: dict, focus_stack: list[int], children: list[int],
             e["files"] = r["files"]
         if r.get("parent"):
             e["parent"] = r["parent"]
+        if r.get("merge_conflict"):
+            e["merge_conflict"] = r["merge_conflict"]
         if cn in old:
             e["on_old_patchset"] = old[cn]
         return e
 
-    return {"parents": [entry(cn) for cn in focus_stack[:-1]],
-            "children": [entry(cn) for cn in children]}
+    parents = []
+    for cn in focus_stack:
+        if m := res.get(str(cn), {}).get("on_merge"):
+            parents.append(_merge_entry(m))
+        if cn != focus_stack[-1]:
+            parents.append(entry(cn))
+    return {"parents": parents, "children": [entry(cn) for cn in children]}
