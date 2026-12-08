@@ -24,6 +24,7 @@ def isolated(tmp_path, monkeypatch):
         "PATCHMAP_REMOTE",
         "PATCHMAP_SSH",
         "PATCHMAP_REMOTE_TIMEOUT",
+        "PATCHMAP_RETAIN_DAYS",
     ):
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setattr(cli, "short_host", lambda: "here")
@@ -457,3 +458,66 @@ class TestPager:
         monkeypatch.setenv("PATCHMAP_PAGER", "cat")
         cli.page("b\n")
         assert capsys.readouterr().out == "a\nb\n"
+
+
+class TestRetention:
+    """Closed rows stay seven days, so a finished patch is marked, not removed."""
+
+    def write(self, *rows):
+        cli.save([dict(r) for r in rows])
+
+    def ago(self, days):
+        when = cli.datetime.datetime.now() - cli.datetime.timedelta(days=days)
+        return when.strftime(cli.TIME_FORMAT)
+
+    @pytest.mark.parametrize("state", ["landed", "Landed on master", "merged", "abandoned: superseded by 71235"])
+    def test_closing_stamps_the_row(self, capsys, state):
+        run(capsys, "set", "--patch", "71234", "--state", "PS1 in CI")
+        assert "closed" not in cli.load()[0]
+        run(capsys, "set", "--patch", "71234", "--state", state)
+        (row,) = cli.load()
+        assert row["closed"] == row["updated"]
+
+    def test_closed_keeps_the_first_time(self, capsys):
+        then = self.ago(2)
+        self.write({"patch": 71234, "state": "landed", "closed": then, "updated": then})
+        run(capsys, "set", "--patch", "71234", "--state", "landed, worktree removed")
+        (row,) = cli.load()
+        assert row["closed"] == then and row["updated"] != then
+
+    def test_reopening_clears_it(self, capsys):
+        run(capsys, "set", "--patch", "71234", "--state", "abandoned")
+        run(capsys, "set", "--patch", "71234", "--state", "restored, PS3 in CI")
+        assert "closed" not in cli.load()[0]
+
+    def test_open_states_are_not_closed(self, capsys):
+        for state in ("PS2: not landed yet", "landing blocked", "waiting to land"):
+            run(capsys, "set", "--patch", "71234", "--state", state)
+            assert "closed" not in cli.load()[0]
+
+    def test_dropped_after_seven_days(self, capsys):
+        self.write(
+            {"patch": 1, "state": "landed", "closed": self.ago(8), "updated": self.ago(8)},
+            {"patch": 2, "state": "abandoned", "closed": self.ago(6), "updated": self.ago(6)},
+            {"patch": 3, "state": "PS1 in CI", "updated": self.ago(30)},
+        )
+        assert [r["patch"] for r in cli.load()] == [2, 3]
+        out = run(capsys, "show", "--no-pager")
+        assert "abandoned" in out and "closed " in out and "landed" not in out
+        # the next write leaves the expired row out of the file
+        run(capsys, "set", "--patch", "3", "--state", "PS2 in CI")
+        assert '"landed"' not in open(cli.MAP).read()
+
+    def test_unstamped_closed_row_counts_from_its_update(self):
+        self.write(
+            {"patch": 1, "state": "landed", "updated": self.ago(8)},
+            {"patch": 2, "state": "landed", "updated": self.ago(1)},
+        )
+        assert [r["patch"] for r in cli.load()] == [2]
+
+    def test_retention_is_configurable(self, monkeypatch):
+        self.write({"patch": 1, "state": "landed", "closed": self.ago(3), "updated": self.ago(3)})
+        monkeypatch.setenv("PATCHMAP_RETAIN_DAYS", "2")
+        assert cli.load() == []
+        monkeypatch.setenv("PATCHMAP_RETAIN_DAYS", "x")
+        assert len(cli.load()) == 1
