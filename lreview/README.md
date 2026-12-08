@@ -624,7 +624,9 @@ or the overall message can find the bug, but none of them tags it. A
 reader who acts only on `(defect)` findings would miss such a bug, and
 `--validate` does not test it. The opposite error also counts: a known
 bug of another class, such as `minor`, that a finding marks `(defect)`
-is *over-marked*. The sets:
+is *over-marked*. Recall counts the known defects only. The bugs of
+another class are real issues that a code check confirmed. They are
+there to test the marker, and they count only in `over`. The sets:
 
 - `quick` (the default): 8 cheap cases, about $4 a pass, mixing bugs that
   separate configurations with easy ones as regression guards. For cost
@@ -683,7 +685,7 @@ bugs of each side.
   and the options. Running again with the same `--label` adds reps.
 - `report` gives per arm: mean cost, wall time, calls, peak context,
   findings per review, `(defect)` findings per review (`dfcts`), known
-  bugs found per review and in any rep, and `tagged`: how many of the
+  defects found per review and in any rep, and `tagged`: how many of the
   known defects found were marked `(defect)`, and `over`: how many of
   the known bugs of another class found were marked `(defect)`. It names
   the defects found but not marked, and the bugs over-marked. Then it

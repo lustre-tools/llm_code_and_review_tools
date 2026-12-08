@@ -490,19 +490,21 @@ def summarize(scored: dict, judge: bool = False) -> dict:
             for b, v in r["bugs"].items()]
     # A verdict the judge failed to give is not a miss: leave it out.
     unjudged = [x for x in bugs if judge and x[2].get("judge") is None]
-    bugs = [x for x in bugs if x not in unjudged]
+    every = [x for x in bugs if x not in unjudged]
+    # Recall counts the known defects only.  A bug of another class
+    # (minor...) is there to test the marker: see `others` below.
+    bugs = defects = [x for x in every if _expects_defect(x[2])]
     union = defaultdict(bool)
     for case, bug, verdict in bugs:
         union[(case, bug)] |= _found(verdict, judge)
 
-    defects = [x for x in bugs if _expects_defect(x[2])]
     # A found defect that no finding marked (defect): a reader who
     # acts on (defect) findings only would pass it by.
     untagged = sorted({f"{case}/{bug}" for case, bug, v in defects
                        if _found(v, judge) and not _found(v, judge, True)})
     # A found bug of another class that a finding marked (defect): the
     # reader acts on it, and --validate spends a VM run on it.
-    others = [x for x in bugs if not _expects_defect(x[2])
+    others = [x for x in every if not _expects_defect(x[2])
               and _found(x[2], judge)]
     overmarked = sorted({f"{case}/{bug}" for case, bug, v in others
                          if _found(v, judge, True)})
@@ -552,10 +554,11 @@ def _cost_cell(s: dict) -> str:
 
 
 def bug_rates(scoreds: list, judge: bool = False,
-              tagged: bool = False) -> dict:
+              tagged: bool = False, every: bool = False) -> dict:
     """{(case, bug): {arm: [found, reviews]}} over every non-leaked,
-    finished review.  With `tagged`, only the bugs whose class is
-    defect, found with a finding marked (defect)."""
+    finished review, for the bugs whose class is defect (with `every`,
+    all known bugs).  With `tagged`, found with a finding marked
+    (defect)."""
     rates = {}
     for scored in scoreds:
         for rep in scored["reps"]:
@@ -565,7 +568,7 @@ def bug_rates(scoreds: list, judge: bool = False,
                 for bug, verdict in row["bugs"].items():
                     if judge and verdict.get("judge") is None:
                         continue
-                    if tagged and not _expects_defect(verdict):
+                    if not every and not _expects_defect(verdict):
                         continue
                     cell = rates.setdefault((row["case"], bug), {}).setdefault(
                         scored["label"], [0, 0])
@@ -577,7 +580,7 @@ def bug_rates(scoreds: list, judge: bool = False,
 def render_bugs(scoreds: list, judge: bool = False) -> str:
     """found/reviews per bug and arm; "(k untagged)" when k of the
     reviews that found a defect did not mark it (defect)."""
-    rates = bug_rates(scoreds, judge)
+    rates = bug_rates(scoreds, judge, every=True)
     tagged = bug_rates(scoreds, judge, tagged=True)
     labels = [s["label"] for s in scoreds]
     width = max([len(f"{c}/{b}") for c, b in rates] + [10])
@@ -716,12 +719,22 @@ def _overmarks(scoreds: list, judge: bool) -> list:
             sum(s["others_found"] for s in sums)]
 
 
+def _overmark_lines(c: dict) -> list:
+    over = c.get("overmarked")
+    if not over or not (over[0][1] or over[1][1]):
+        return []
+    (bk, bn), (vk, vn) = over
+    return ["", f"known bugs of another class marked (defect), of those "
+            f"found: baseline {bk}/{bn}, variant {vk}/{vn}"]
+
+
 def render_compare(c: dict, differences: dict) -> str:
     total = len(c["bugs"])
     lines = [f"baseline: {', '.join(c['baseline'])}",
              f"variant:  {', '.join(c['variant'])}", ""]
     if not total:
-        return "\n".join(lines + ["no known bug has reviews in both"])
+        return "\n".join(lines + ["no known defect has reviews in both"]
+                         + _overmark_lines(c))
     if differences:
         lines.append("Differences in what they ran with (the baseline "
                      "holds only if the variant's own change is all "
@@ -769,11 +782,7 @@ def render_compare(c: dict, differences: dict) -> str:
                     f"{r['case']}/{r['bug']} {r['baseline'][0]}/"
                     f"{r['baseline'][1]} -> {r['variant'][0]}/"
                     f"{r['variant'][1]}" for r in rows))
-    over = c.get("overmarked")
-    if over and (over[0][1] or over[1][1]):
-        (bk, bn), (vk, vn) = over
-        lines += ["", f"known bugs of another class marked (defect), of "
-                  f"those found: baseline {bk}/{bn}, variant {vk}/{vn}"]
+    lines += _overmark_lines(c)
     if c["repeat"]:
         lines += ["", "One run of a bug proves nothing; worth repeating: "
                   "--cases " + ",".join(c["repeat"])]
@@ -839,8 +848,9 @@ def render(scoreds: list, judge: bool = False) -> str:
         if s["overmarked"]:
             lines.append(f"Marked (defect) but not a defect in "
                          f"{s['label']}: " + ", ".join(s["overmarked"]))
-    lines.append("bugs/run: known bugs found, over every review of a case "
-                 "with known bugs; any run: found in at least one rep.  "
+    lines.append("bugs/run: known defects found, over every review of a "
+                 "case with known defects; any run: found in at least one "
+                 "rep.  Bugs of another class count only in over.  "
                  + ("Verdicts from the LLM judge." if judge else
                     "Verdicts from the cases' regex patterns; --judge "
                     "asks an LLM instead."))
@@ -850,7 +860,7 @@ def render(scoreds: list, judge: bool = False) -> str:
         for rep in scored["reps"]:
             got = [_found(v, judge) for r in rep["rows"]
                    if r["complete"] and not r.get("leaked")
-                   for v in r["bugs"].values()]
+                   for v in r["bugs"].values() if _expects_defect(v)]
             costs = [r["cost"] for r in rep["rows"] if r.get("cost") is not None]
             lines.append(f"  {rep['rep']}: known bugs {sum(got)}/{len(got)}, "
                          f"${sum(costs):.2f} for {len(rep['rows'])} review(s)")

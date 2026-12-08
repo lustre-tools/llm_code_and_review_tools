@@ -159,7 +159,9 @@ def test_a_minor_bug_has_no_defect_to_lose(tmp_path):
     case = _case("0" * 40)
     case["bugs"][0]["class"] = "minor"
     s = bench.summarize(bench.score(label, [case]))
-    assert s["bugs_found"] == 1 and s["defect_chances"] == 0
+    # Recall counts defects only: a minor bug is not a chance there.
+    assert (s["bugs_found"], s["bug_chances"]) == (0, 0)
+    assert s["defect_chances"] == 0
     assert s["untagged"] == []
     assert "b1+" in bench.render([bench.score(label, [case])])
     assert s["others_found"] == 1 and s["others_overmarked"] == 0
@@ -454,7 +456,7 @@ def test_compare_without_shared_bugs():
     c = compare([_scored("b", {"a": {"x": [True]}})],
                 [_scored("v", {"c": {"z": [True]}})])
     assert c["bugs"] == [] and c["cost"] is None
-    assert "no known bug has reviews in both" in render_compare(c, {})
+    assert "no known defect has reviews in both" in render_compare(c, {})
 
 
 def test_environment_differences(tmp_path):
