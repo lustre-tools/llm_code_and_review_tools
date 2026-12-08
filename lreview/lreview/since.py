@@ -26,6 +26,13 @@ from .worktree import GitError, run_git
 CREATION_FACTOR = 999
 
 _IDENTICAL_RE = re.compile(r"^\s*1:\s+[0-9a-f]+\s+=\s+1:\s+[0-9a-f]+")
+# After a rebase the hunk headers can differ in line numbers and in the
+# function name, and the index lines in blob IDs, with the patch the same.
+# A function name changes when the new base adds a function above the
+# hunk, which is frequent. This also accepts a hunk that moved to
+# identical context in another function, which is rare.
+_HUNK_HEADER_RE = re.compile(r"^@@ .*", re.MULTILINE)
+_INDEX_LINE_RE = re.compile(r"^index .*\n", re.MULTILINE)
 
 
 @dataclass
@@ -50,6 +57,18 @@ def _parent(repo, sha: str) -> Optional[str]:
 def _is_ancestor(repo, a: str, b: str) -> bool:
     return run_git(repo, "merge-base", "--is-ancestor", a, b,
                    check=False).returncode == 0
+
+
+def _patch_text(repo, sha: str) -> str:
+    text = run_git(repo, "show", "--no-color", "--no-ext-diff",
+                   "--format=%B", sha).stdout
+    return _INDEX_LINE_RE.sub("", _HUNK_HEADER_RE.sub("@@", text))
+
+
+def same_patch(repo, a: str, b: str) -> bool:
+    """True when the two commits carry the same message and diff, also
+    where range-diff shows a changed hunk header."""
+    return _patch_text(repo, a) == _patch_text(repo, b)
 
 
 def resolve_since(repo, ref: str, sha: str) -> SinceFocus:
@@ -83,11 +102,13 @@ def resolve_since(repo, ref: str, sha: str) -> SinceFocus:
     try:
         out = run_git(repo, "-c", "color.ui=never",
                       *range_diff_args(since, sha)).stdout
+        unchanged = (bool(_IDENTICAL_RE.match(out))
+                     or same_patch(repo, since, sha))
     except GitError as exc:
         raise ValueError(f"cannot compare {since[:12]} with {sha[:12]}: "
                          f"{exc}") from exc
     return SinceFocus(ref, since, same_base=old_parent == new_parent,
-                      unchanged=bool(_IDENTICAL_RE.match(out)))
+                      unchanged=unchanged)
 
 
 def focus_label(focus: SinceFocus) -> str:

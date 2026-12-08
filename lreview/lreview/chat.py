@@ -142,11 +142,13 @@ def local_entries(summary: dict, sha: str, ref: str):
     ref name matches (the ref moved since — e.g. amended); full mode
     before light."""
     matches = [(k, e) for k, e in summary.items()
-               if e.get("local") and e.get("sha") == sha]
+               if e.get("local") and e.get("sha") == sha
+               and e.get("mode") != "disposition"]
     moved = not matches
     if moved:
         matches = [(k, e) for k, e in summary.items()
-                   if e.get("local") and e.get("ref_name") == ref]
+                   if e.get("local") and e.get("ref_name") == ref
+                   and e.get("mode") != "disposition"]
     matches.sort(key=lambda pair: (
         pair[1].get("reviewed_at") or "", pair[1].get("mode") == "full"),
         reverse=True)
