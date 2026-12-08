@@ -614,7 +614,15 @@ setup found it. The two cases first chosen as clean controls (no later
 fix named them) were not: a high-effort check of every finding raised
 on them confirmed real issues, which are now their known bugs. The
 benchmark measures recall of known bugs; a finding that matches none
-is not thereby a false positive. The sets:
+is not thereby a false positive.
+
+The benchmark also checks the marker of the finding that found a bug.
+Each bug has an expected `class`, `defect` unless the case says
+otherwise. A known defect counts as *tagged* only if a matching inline
+finding starts with `(defect)`. A `(minor)` finding, an unmarked finding,
+or the overall message can find the bug, but none of them tags it. A
+reader who acts only on `(defect)` findings would miss such a bug, and
+`--validate` does not test it. The sets:
 
 - `quick` (the default): 8 cheap cases, about $4 a pass, mixing bugs that
   separate configurations with easy ones as regression guards. For cost
@@ -648,7 +656,9 @@ the same cases, which bugs were lost, gained or weaker, which flip in the
 baseline itself, and the cases worth repeating. It lists what the arms did
 not share (agent version, prompts, model); lreview's own uncommitted changes
 do not show there. Give the baseline at least two runs: with one, a
-difference is only listed.
+difference is only listed. A last section compares the known defects
+marked `(defect)` in the same way. A bug that stays found, but is now
+marked `(minor)`, shows there as lost.
 
 - Each case is reviewed in its own repository (`<bench-dir>/repos/<case>`)
   that reaches only that case's history: the commits are fetched by
@@ -669,10 +679,17 @@ difference is only listed.
   `bench-run.json` recording the lreview, agent and prompts versions
   and the options. Running again with the same `--label` adds reps.
 - `report` gives per arm: mean cost, wall time, calls, peak context,
-  findings per review, known bugs found per review and in any rep;
-  then each rep's and each case's results. Matching is by the cases'
-  regex patterns; `--judge` asks Claude (sonnet) per bug and caches the
-  verdicts in each rep.
+  findings per review, `(defect)` findings per review (`dfcts`), known
+  bugs found per review and in any rep, and `tagged`: how many of the
+  known defects found were marked `(defect)`. It names the defects found
+  but not marked. Then it gives each rep's and each case's results: `+`
+  found, `-` missed, `~` a defect found but not marked `(defect)`.
+  `--by-bug` adds `(Nu)` to a cell when N reviews found the defect but
+  did not mark it. Read `tagged` with `dfcts`: a reviewer that marks
+  every finding `(defect)` gets a full `tagged` score. Matching is by
+  the cases' regex patterns; `--judge` asks Claude (sonnet) per bug and
+  caches the verdicts in each rep. With `--judge`, the marker comes from
+  the finding that the judge names.
 
 ## How it works
 

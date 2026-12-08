@@ -606,6 +606,7 @@
      ],
      "source": "verified-finding",
      "severity": "low",
+     "class": "minor",
      "note": "No later fix; confirmed by a high-effort verifier reading the code and later history.",
      "calibration": {
       "found": 2,
@@ -632,6 +633,7 @@
      ],
      "source": "verified-finding",
      "severity": "low",
+     "class": "minor",
      "note": "No later fix; confirmed by a high-effort verifier reading the code and later history.",
      "calibration": {
       "found": 2,
@@ -2225,6 +2227,7 @@
    "bugs": [
     {
      "id": "failure-domain-unlocked-read",
+     "class": "minor",
      "fix_sha": "76b710dde69b14f6b4c4cc7994eb4ca40c2f5dcb",
      "fix_subject": "LU-17000 ofd: Fix data race when accessing ofd_failure_domain",
      "summary": "ofd_statfs() copies ofd->ofd_failure_domain into os_failure_domain without ofd_flags_lock, while failure_domain_store() writes it under that lock (Coverity CID 506107 data race).",

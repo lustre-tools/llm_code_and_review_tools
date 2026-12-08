@@ -4,7 +4,8 @@ Each case in benchmark/cases.json is a merged Lustre change, most with bugs
 that a later commit fixed (its Fixes: trailer names the change), so
 whether a review finds them can be checked.  `bench run` reviews every
 case with the options given, `--reps` times, and `bench report` says
-what each arm cost, how long it took, and which known bugs it found.
+what each arm cost, how long it took, which known bugs it found, and
+whether the finding that found a bug marked it (defect).
 
 A case is reviewed in a repository holding only its own history: the
 source checkout has the later fixes, and the review protocol has the
@@ -25,6 +26,7 @@ from typing import Optional
 
 from .gerrit import LocalChange, change_ref
 from .telemetry import parse_log
+from .validate import marker
 
 CASES_PATH = Path(__file__).resolve().parent / "benchmark" / "cases.json"
 GERRIT_URL = "https://review.whamcloud.com/fs/lustre-release"
@@ -37,6 +39,9 @@ def load_cases(path: Path = CASES_PATH) -> dict:
     for case in data["cases"]:
         for bug in case.get("bugs") or []:
             bug.setdefault("match", [])
+            # The marker a review should give the bug: a later fix
+            # means a real defect, unless the case says otherwise.
+            bug.setdefault("class", "defect")
     return data
 
 
@@ -301,14 +306,36 @@ def _log_for(results_dir: Path, case_id: str) -> Optional[Path]:
     return logs[-1] if logs else None
 
 
+def regex_matches(bug: dict, findings: list) -> list:
+    """Indexes of the findings matching every pattern of any one of the
+    bug's match sets."""
+    return [idx for idx, text in enumerate(findings)
+            if any(all(re.search(p, text, re.I | re.S) for p in patterns)
+                   for patterns in bug.get("match") or [])]
+
+
 def regex_found(bug: dict, findings: list) -> Optional[int]:
-    """Index of the first finding matching every pattern of any one of
-    the bug's match sets, or None."""
-    for idx, text in enumerate(findings):
-        for patterns in bug.get("match") or []:
-            if all(re.search(p, text, re.I | re.S) for p in patterns):
-                return idx
-    return None
+    """Index of the first matching finding, or None."""
+    hits = regex_matches(bug, findings)
+    return hits[0] if hits else None
+
+
+def is_defect(finding: str) -> bool:
+    """Whether a finding from _findings() is marked (defect).  The
+    overall message is no finding of its own."""
+    if finding.startswith("[overall]"):
+        return False
+    _, _, message = finding.partition("] ")
+    return marker(message) == "defect"
+
+
+def _defect_index(findings: list, index) -> bool:
+    """Whether the judge's finding index names a (defect) finding."""
+    try:
+        index = int(index)
+    except (TypeError, ValueError):
+        return False
+    return 0 <= index < len(findings) and is_defect(findings[index])
 
 
 def _judge_prompt(case: dict, bug: dict, findings: list) -> str:
@@ -375,7 +402,9 @@ def score(label_dir: Path, cases: list, judge: bool = False,
             row = {"case": case_id, "complete": findings is not None,
                    "findings": len(findings or []) - (
                        1 if findings and findings[0].startswith("[overall]")
-                       else 0), "bugs": {}}
+                       else 0),
+                   "defects": sum(map(is_defect, findings or [])),
+                   "bugs": {}}
             if log is not None:
                 row["leaked"] = leaked(log, case)
                 summary = parse_log(log).summary()
@@ -394,9 +423,16 @@ def score(label_dir: Path, cases: list, judge: bool = False,
                                       if k != "thinking"),
                            plan_pct=summary.get("plan_pct_est"))
             for bug in case.get("bugs") or []:
-                hit = regex_found(bug, findings or [])
-                verdict = {"regex": hit is not None}
+                hits = regex_matches(bug, findings or [])
+                # Tagged: a finding that found the bug marked it
+                # (defect).  Only a bug whose class is defect has the
+                # tag to lose.
+                verdict = {"regex": bool(hits),
+                           "class": bug.get("class", "defect"),
+                           "regex_defect": any(is_defect(findings[i])
+                                               for i in hits)}
                 if judge and findings is not None:
+                    verdict["findings"] = findings
                     key = hashlib.sha256(json.dumps(
                         [bug["summary"], findings]).encode()).hexdigest()[:16]
                     if key not in cache:
@@ -419,15 +455,28 @@ def score(label_dir: Path, cases: list, judge: bool = False,
         for row in rows:
             for verdict in row["bugs"].values():
                 key = verdict.pop("key", None)
+                findings = verdict.pop("findings", None)
                 if key is not None:
                     verdict["judge"] = cache[key]["found"]
                     verdict["why"] = cache[key]["why"]
+                    verdict["judge_defect"] = bool(
+                        cache[key]["found"] and _defect_index(
+                            findings, cache[key].get("finding")))
         reps.append({"rep": rep_dir.name, "rows": rows})
     return {"label": label_dir.name, "reps": reps}
 
 
-def _found(verdict: dict, judge: bool) -> bool:
+def _found(verdict: dict, judge: bool, tagged: bool = False) -> bool:
+    """Whether the review found the bug; with `tagged`, found it with a
+    finding marked (defect)."""
+    if tagged:
+        return bool(verdict.get("judge_defect" if judge
+                                else "regex_defect"))
     return bool(verdict.get("judge") if judge else verdict.get("regex"))
+
+
+def _expects_defect(verdict: dict) -> bool:
+    return verdict.get("class", "defect") == "defect"
 
 
 def summarize(scored: dict, judge: bool = False) -> dict:
@@ -446,6 +495,13 @@ def summarize(scored: dict, judge: bool = False) -> dict:
     for case, bug, verdict in bugs:
         union[(case, bug)] |= _found(verdict, judge)
 
+    defects = [x for x in bugs if _expects_defect(x[2])]
+    # A found defect that no finding marked (defect): a reader who
+    # acts on (defect) findings only would pass it by.
+    untagged = sorted({f"{case}/{bug}" for case, bug, v in defects
+                       if _found(v, judge) and not _found(v, judge, True)})
+    complete = [r for r in rows if r["complete"]]
+
     def mean(key):
         vals = [r[key] for r in done if r.get(key) is not None]
         return round(statistics.mean(vals), 3) if vals else None
@@ -461,8 +517,15 @@ def summarize(scored: dict, judge: bool = False) -> dict:
         "findings_mean": (round(statistics.mean(r["findings"] for r in rows
                                                 if r["complete"]), 2)
                           if any(r["complete"] for r in rows) else None),
+        "defects_mean": (round(statistics.mean(r.get("defects", 0)
+                                               for r in complete), 2)
+                         if complete else None),
         "bugs_found": sum(_found(v, judge) for _, _, v in bugs),
         "bug_chances": len(bugs),
+        "defects_tagged": sum(_found(v, judge, True) for _, _, v in defects),
+        "defects_found": sum(_found(v, judge) for _, _, v in defects),
+        "defect_chances": len(defects),
+        "untagged": untagged,
         "bugs_found_any_rep": sum(union.values()),
         "bugs_known": len(union),
         "leaked": sum(1 for r in rows if r.get("leaked")),
@@ -478,9 +541,11 @@ def _cost_cell(s: dict) -> str:
     return "-"
 
 
-def bug_rates(scoreds: list, judge: bool = False) -> dict:
+def bug_rates(scoreds: list, judge: bool = False,
+              tagged: bool = False) -> dict:
     """{(case, bug): {arm: [found, reviews]}} over every non-leaked,
-    finished review."""
+    finished review.  With `tagged`, only the bugs whose class is
+    defect, found with a finding marked (defect)."""
     rates = {}
     for scored in scoreds:
         for rep in scored["reps"]:
@@ -490,15 +555,20 @@ def bug_rates(scoreds: list, judge: bool = False) -> dict:
                 for bug, verdict in row["bugs"].items():
                     if judge and verdict.get("judge") is None:
                         continue
+                    if tagged and not _expects_defect(verdict):
+                        continue
                     cell = rates.setdefault((row["case"], bug), {}).setdefault(
                         scored["label"], [0, 0])
-                    cell[0] += _found(verdict, judge)
+                    cell[0] += _found(verdict, judge, tagged)
                     cell[1] += 1
     return rates
 
 
 def render_bugs(scoreds: list, judge: bool = False) -> str:
+    """found/reviews per bug and arm; "(k untagged)" when k of the
+    reviews that found a defect did not mark it (defect)."""
     rates = bug_rates(scoreds, judge)
+    tagged = bug_rates(scoreds, judge, tagged=True)
     labels = [s["label"] for s in scoreds]
     width = max([len(f"{c}/{b}") for c, b in rates] + [10])
     lines = [f"{'case/bug':{width}s} " + " ".join(f"{l[:12]:>12s}"
@@ -507,9 +577,16 @@ def render_bugs(scoreds: list, judge: bool = False) -> str:
         cells = []
         for label in labels:
             found, total = by_arm.get(label, (0, 0))
-            cells.append(f"{found}/{total}" if total else "-")
+            cell = f"{found}/{total}" if total else "-"
+            if (case, bug) in tagged:
+                miss = found - tagged[(case, bug)].get(label, (0, 0))[0]
+                if miss:
+                    cell += f" ({miss}u)"
+            cells.append(cell)
         lines.append(f"{case + '/' + bug:{width}s} "
                      + " ".join(f"{c:>12s}" for c in cells))
+    lines.append("(Nu): N of the reviews that found the defect did not "
+                 "mark it (defect).")
     return "\n".join(lines)
 
 
@@ -539,10 +616,10 @@ def environment_differences(base: list, variant: list) -> dict:
             if len(values(base + variant, k)) > 1}
 
 
-def _pooled(scoreds: list, judge: bool) -> dict:
+def _pooled(scoreds: list, judge: bool, tagged: bool = False) -> dict:
     """{(case, bug): [found, reviews]} over all the arms' reviews."""
     pooled = {}
-    for key, by_arm in bug_rates(scoreds, judge).items():
+    for key, by_arm in bug_rates(scoreds, judge, tagged).items():
         pooled[key] = [sum(c[i] for c in by_arm.values()) for i in (0, 1)]
     return pooled
 
@@ -576,13 +653,15 @@ def classify_bug(base: list, variant: list) -> str:
 
 
 def compare(base: list, variant: list, judge: bool = False,
-            without: tuple = ()) -> dict:
+            without: tuple = (), tagged: bool = False) -> dict:
     """A variant against a baseline, bug by bug, on the bugs both have.
 
     gain is the sum over the bugs of the difference in hit rate, that
     is, known bugs per pass over the cases.  Its standard error takes
-    the case as the unit: bugs of one review are not independent."""
-    b, v = _pooled(base, judge), _pooled(variant, judge)
+    the case as the unit: bugs of one review are not independent.
+    "tagged" holds the same comparison for known defects found with a
+    finding marked (defect)."""
+    b, v = _pooled(base, judge, tagged), _pooled(variant, judge, tagged)
     shared = sorted(k for k in set(b) & set(v) if k[1] not in without)
     rows, by_case = [], defaultdict(float)
     for key in shared:
@@ -596,7 +675,10 @@ def compare(base: list, variant: list, judge: bool = False,
     bc, vc = _case_costs(base), _case_costs(variant)
     both = sorted(set(bc) & set(vc) & set(by_case))
     again = {"lost", "gained", "weaker", "thin"}
+    sub = {} if tagged else {
+        "tagged": compare(base, variant, judge, without, tagged=True)}
     return {
+        **sub,
         "baseline": [s["label"] for s in base],
         "variant": [s["label"] for s in variant],
         "bugs": rows, "cases": n,
@@ -655,6 +737,19 @@ def render_compare(c: dict, differences: dict) -> str:
             lines.append(f"  {r['case']}/{r['bug']}  {bk}/{bn} -> {vk}/{vn}")
     same = sum(r["verdict"] == "same" for r in c["bugs"])
     lines += ["", f"unchanged: {same}"]
+    t = c.get("tagged")
+    if t and t["bugs"]:
+        lines += ["", f"known defects marked (defect) per pass, "
+                  f"{len(t['bugs'])} defects: baseline "
+                  f"{t['baseline_rate']:.1f}, variant "
+                  f"{t['variant_rate']:.1f}, gain {t['gain']:+.1f}"]
+        for verdict in ("lost", "weaker", "gained"):
+            rows = [r for r in t["bugs"] if r["verdict"] == verdict]
+            if rows:
+                lines.append(f"  marked (defect) {verdict}: " + ", ".join(
+                    f"{r['case']}/{r['bug']} {r['baseline'][0]}/"
+                    f"{r['baseline'][1]} -> {r['variant'][0]}/"
+                    f"{r['variant'][1]}" for r in rows))
     if c["repeat"]:
         lines += ["", "One run of a bug proves nothing; worth repeating: "
                   "--cases " + ",".join(c["repeat"])]
@@ -664,8 +759,8 @@ def render_compare(c: dict, differences: dict) -> str:
 def render(scoreds: list, judge: bool = False) -> str:
     lines = []
     head = (f"{'arm':28s} {'reviews':>7s} {'$/review':>9s} {'Mtok':>5s} {'min':>5s} "
-            f"{'calls':>5s} {'peak':>6s} {'finds':>5s} "
-            f"{'bugs/run':>9s} {'any run':>8s}")
+            f"{'calls':>5s} {'peak':>6s} {'finds':>5s} {'dfcts':>5s} "
+            f"{'bugs/run':>9s} {'any run':>8s} {'tagged':>8s}")
     lines.append(head)
     for scored in scoreds:
         s = summarize(scored, judge)
@@ -673,6 +768,10 @@ def render(scoreds: list, judge: bool = False) -> str:
                   if s["bug_chances"] else "-")
         anyrep = (f"{s['bugs_found_any_rep']}/{s['bugs_known']}"
                   if s["bugs_known"] else "-")
+        tagged = (f"{s['defects_tagged']}/{s['defects_found']}"
+                  if s["defects_found"] else "-")
+        dfcts = (s["defects_mean"] if s["defects_mean"] is not None
+                 else "-")
         lines.append(
             f"{s['label'][:28]:28s} {s['reviews']:7d} "
             f"{_cost_cell(s):>9s} "
@@ -681,7 +780,8 @@ def render(scoreds: list, judge: bool = False) -> str:
             f"{s['calls_mean'] or 0:5.0f} "
             f"{(s['peak_mean'] or 0) / 1000:5.0f}K "
             f"{s['findings_mean'] if s['findings_mean'] is not None else '-':>5} "
-            f"{recall:>9s} {anyrep:>8s}")
+            f"{dfcts:>5} "
+            f"{recall:>9s} {anyrep:>8s} {tagged:>8s}")
     lines.append("")
     leaky = [summarize(sc, judge)["label"] for sc in scoreds
              if summarize(sc, judge)["leaked"]]
@@ -696,6 +796,16 @@ def render(scoreds: list, judge: bool = False) -> str:
     lines.append("$/review is Claude's list-price figure; for codex, N%p is an "
                  "upper bound on the share of the weekly plan a review used.  "
                  "Mtok: tokens processed per review.")
+    lines.append("dfcts: findings marked (defect) per review.  tagged: "
+                 "of the known defects found, how many a finding marked "
+                 "(defect); a reader who acts only on (defect) findings "
+                 "misses the rest.  Per case: + found, - missed, ~ a "
+                 "defect found but not marked (defect).")
+    for scored in scoreds:
+        s = summarize(scored, judge)
+        if s["untagged"]:
+            lines.append(f"Found but not marked (defect) in {s['label']}: "
+                         + ", ".join(s["untagged"]))
     lines.append("bugs/run: known bugs found, over every review of a case "
                  "with known bugs; any run: found in at least one rep.  "
                  + ("Verdicts from the LLM judge." if judge else
@@ -714,8 +824,7 @@ def render(scoreds: list, judge: bool = False) -> str:
         for rep in scored["reps"]:
             for r in rep["rows"]:
                 bugs = " ".join(
-                    f"{b}{'+' if _found(v, judge) else '-'}"
-                    for b, v in r["bugs"].items())
+                    f"{b}{_mark(v, judge)}" for b, v in r["bugs"].items())
                 cost = f"${r['cost']:.2f}" if r.get("cost") is not None else "-"
                 wall = f"{(r.get('wall') or 0) / 60:.1f}m"
                 status = "" if r["complete"] else " (no result)"
@@ -725,6 +834,15 @@ def render(scoreds: list, judge: bool = False) -> str:
                              f"{wall:>6s} {r['findings']:3d} finds  "
                              f"{bugs}{status}")
     return "\n".join(lines)
+
+
+def _mark(verdict: dict, judge: bool) -> str:
+    """+ found, - missed, ~ a defect found but not marked (defect)."""
+    if not _found(verdict, judge):
+        return "-"
+    if _expects_defect(verdict) and not _found(verdict, judge, True):
+        return "~"
+    return "+"
 
 
 def default_label(args) -> str:

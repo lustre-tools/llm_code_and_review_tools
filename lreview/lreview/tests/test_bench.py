@@ -9,6 +9,7 @@ import pytest
 
 from lreview import bench
 from lreview.runner import BatchConfig
+from lreview.validate import MARKERS
 
 
 def _git(repo, *args):
@@ -110,7 +111,8 @@ def test_score_and_render(tmp_path):
     assert s["findings_mean"] == 0.5
     text = bench.render([scored])
     assert "rep1: known bugs 1/1" in text and "rep2: known bugs 0/1" in text
-    assert "b1+" in text and "b1-" in text
+    # The finding carries no (defect) marker: found, not marked.
+    assert "b1~" in text and "b1-" in text
 
 
 def test_judge_is_cached(tmp_path, monkeypatch):
@@ -128,6 +130,54 @@ def test_judge_is_cached(tmp_path, monkeypatch):
     bench.score(label, cases, judge=True)
     assert len(calls) == 1
     assert (label / "rep1" / "judge.json").exists()
+
+
+def test_found_defect_must_be_marked_defect(tmp_path):
+    label = tmp_path / "arm"
+    # rep1: one finding marks it (defect); rep2: only (minor) findings;
+    # rep3: a (minor) and a (defect) finding both match.
+    _rep(label, 1, "c1", ["(defect) a is uninitialized here"])
+    _rep(label, 2, "c1", ["**[AI review - opus]**\n\n(minor) a is "
+                          "not initialized", "(defect) unrelated"])
+    _rep(label, 3, "c1", ["(minor) a is uninitialized",
+                          "(defect) a is not initialized"])
+    cases = [_case("0" * 40)]
+    s = bench.summarize(bench.score(label, cases))
+    assert (s["bugs_found"], s["bug_chances"]) == (3, 3)
+    assert (s["defects_tagged"], s["defects_found"]) == (2, 3)
+    assert s["untagged"] == ["c1/b1"]
+    assert s["defects_mean"] == 1
+    text = bench.render([bench.score(label, cases)])
+    assert "b1~" in text and "Found but not marked (defect)" in text
+    assert "1/1 (1u)" not in bench.render_bugs([bench.score(label, cases)])
+    assert "3/3 (1u)" in bench.render_bugs([bench.score(label, cases)])
+
+
+def test_a_minor_bug_has_no_defect_to_lose(tmp_path):
+    label = tmp_path / "arm"
+    _rep(label, 1, "c1", ["(minor) a is uninitialized"])
+    case = _case("0" * 40)
+    case["bugs"][0]["class"] = "minor"
+    s = bench.summarize(bench.score(label, [case]))
+    assert s["bugs_found"] == 1 and s["defect_chances"] == 0
+    assert s["untagged"] == []
+    assert "b1+" in bench.render([bench.score(label, [case])])
+
+
+def test_judge_names_the_finding_that_carries_the_marker(
+        tmp_path, monkeypatch):
+    label = tmp_path / "arm"
+    _rep(label, 1, "c1", ["(minor) first", "(defect) second"])
+    answer = {}
+    monkeypatch.setattr(bench, "llm_found",
+                        lambda *a, **k: dict(answer))
+    cases = [_case("0" * 40)]
+    for index, tagged in ((1, 0), (2, 1), (None, 0), ("7", 0), (0, 0)):
+        (label / "rep1" / "judge.json").unlink(missing_ok=True)
+        answer.update(found=True, finding=index, why="")
+        s = bench.summarize(bench.score(label, cases, judge=True),
+                            judge=True)
+        assert (s["bugs_found"], s["defects_tagged"]) == (1, tagged), index
 
 
 STUB = """#!/bin/sh
@@ -177,6 +227,7 @@ def test_bundled_cases_are_well_formed():
         assert bool(case.get("bugs")) == (case["kind"] == "bug")
         for bug in case.get("bugs") or []:
             assert bug["summary"] and bug["match"]
+            assert bug["class"] in MARKERS
             for patterns in bug["match"]:
                 for pattern in patterns:
                     __import__("re").compile(pattern)
@@ -319,13 +370,15 @@ def test_render_says_when_verdicts_failed(tmp_path, monkeypatch):
 
 
 def _scored(label, verdicts, cost=1.0):
-    """verdicts: {case: {bug: [found per rep]}}"""
+    """verdicts: {case: {bug: [found per rep]}}; a found value of
+    "minor" is a defect found without the (defect) marker."""
     reps = max(len(v) for bugs in verdicts.values() for v in bugs.values())
     return {"label": label, "reps": [
         {"rep": f"rep{i + 1}", "rows": [
             {"case": case, "complete": True, "findings": 1, "cost": cost,
-             "bugs": {b: {"regex": v[i]} for b, v in bugs.items()
-                      if i < len(v)}}
+             "bugs": {b: {"regex": bool(v[i]),
+                          "regex_defect": v[i] is True}
+                      for b, v in bugs.items() if i < len(v)}}
             for case, bugs in verdicts.items()
             if any(i < len(v) for v in bugs.values())]}
         for i in range(reps)]}
@@ -364,6 +417,16 @@ def test_compare_pools_the_baseline_and_pairs_by_bug():
     left = compare(base, variant, without=("x", "q"))
     assert {r["bug"] for r in left["bugs"]} == {"y", "z"}
     assert left["not_compared"] == 0
+
+
+def test_compare_reports_a_defect_that_lost_its_marker():
+    from lreview.bench import compare, render_compare
+    c = compare([_scored("b", {"a": {"x": [True, True]}})],
+                [_scored("v", {"a": {"x": ["minor", "minor"]}})])
+    assert c["bugs"][0]["verdict"] == "same"
+    assert c["tagged"]["bugs"][0]["verdict"] == "lost"
+    assert c["tagged"]["gain"] == -1.0
+    assert "marked (defect) lost: a/x 2/2 -> 0/2" in render_compare(c, {})
 
 
 def test_compare_without_shared_bugs():
