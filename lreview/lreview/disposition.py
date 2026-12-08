@@ -137,8 +137,13 @@ def _interdiff(repo: Path, focus: SinceFocus, new: str) -> str:
 def make_base(repo: Path, ref: str, new: str) -> Base:
     """Compare one earlier commit with NEW.  Raises ValueError when
     `ref` is not an earlier version of NEW."""
+    from .worktree import GitError
     focus = resolve_since(repo, ref, new)
-    text = "" if focus.unchanged else _interdiff(repo, focus, new)
+    try:
+        text = "" if focus.unchanged else _interdiff(repo, focus, new)
+    except GitError as exc:
+        raise ValueError(f"cannot compare {focus.sha[:12]} with "
+                         f"{new[:12]}: {exc}") from exc
     return Base(focus.sha, focus, None, text)
 
 

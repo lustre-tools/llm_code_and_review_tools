@@ -81,6 +81,27 @@ class TestResolveSince:
         assert not focus.same_base
         assert focus.unchanged
 
+    def test_rebase_that_changes_a_hunk_header_is_unchanged(self, repo):
+        # range-diff marks the patch changed: the function name in its
+        # hunk header comes from a line the new base added.
+        v1 = rev_parse(repo, "HEAD")
+        _git(repo, "checkout", "-q", "HEAD~1")
+        lines = (repo / "a.c").read_text().splitlines(keepends=True)
+        (repo / "a.c").write_text("".join(lines[:40] + ["fn_up(void)\n"]
+                                          + lines[40:]))
+        _git(repo, "commit", "-qam", "upstream")
+        _git(repo, "cherry-pick", v1)
+        focus = resolve_since(repo, v1, rev_parse(repo, "HEAD"))
+        assert not focus.same_base
+        assert focus.unchanged
+
+    def test_whitespace_change_is_a_change(self, repo):
+        v1 = rev_parse(repo, "HEAD")
+        (repo / "a.c").write_text("".join(f"{i}\n" for i in range(50))
+                                  + "50 \n")
+        _git(repo, "commit", "-q", "--amend", "-a", "--no-edit")
+        assert not resolve_since(repo, v1, rev_parse(repo, "HEAD")).unchanged
+
     def test_rebased_and_changed(self, repo):
         v1 = rev_parse(repo, "HEAD")
         _rebase_onto_new_base(repo, v1)
