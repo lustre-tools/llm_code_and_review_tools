@@ -110,7 +110,7 @@ def test_score_and_render(tmp_path):
     assert s["cost_mean"] == pytest.approx(0.4)
     assert s["findings_mean"] == 0.5
     text = bench.render([scored])
-    assert "rep1: known bugs 1/1" in text and "rep2: known bugs 0/1" in text
+    assert "rep1: known defects 1/1" in text and "rep2: known defects 0/1" in text
     # The finding carries no (defect) marker: found, not marked.
     assert "b1~" in text and "b1-" in text
 

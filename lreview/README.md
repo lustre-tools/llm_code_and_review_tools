@@ -655,7 +655,7 @@ default are plain unless their label says `lenses`.
 
 `lreview bench compare <arm> --baseline <arm>...` compares a variant with
 recorded baseline arms bug by bug, so the baseline need not be run again:
-known bugs per pass and the gain with its standard error (by case), cost on
+known defects per pass and the gain with its standard error (by case), cost on
 the same cases, which bugs were lost, gained or weaker, which flip in the
 baseline itself, and the cases worth repeating. It lists what the arms did
 not share (agent version, prompts, model); lreview's own uncommitted changes

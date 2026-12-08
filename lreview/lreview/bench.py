@@ -670,7 +670,7 @@ def compare(base: list, variant: list, judge: bool = False,
     """A variant against a baseline, bug by bug, on the bugs both have.
 
     gain is the sum over the bugs of the difference in hit rate, that
-    is, known bugs per pass over the cases.  Its standard error takes
+    is, known defects per pass over the cases.  Its standard error takes
     the case as the unit: bugs of one review are not independent.
     "tagged" holds the same comparison for known defects found with a
     finding marked (defect)."""
@@ -743,7 +743,7 @@ def render_compare(c: dict, differences: dict) -> str:
             lines.append(f"  {key}: {', '.join(old)} -> {', '.join(new)}")
         lines.append("")
     se = c["gain_se"]
-    lines.append(f"known bugs per pass, {total} bugs in {c['cases']} cases: "
+    lines.append(f"known defects per pass, {total} defects in {c['cases']} cases: "
                  f"baseline {c['baseline_rate']:.1f}, variant "
                  f"{c['variant_rate']:.1f}, gain {c['gain']:+.1f}"
                  + (f" (standard error {se:.1f}, by case)" if se else ""))
@@ -862,7 +862,7 @@ def render(scoreds: list, judge: bool = False) -> str:
                    if r["complete"] and not r.get("leaked")
                    for v in r["bugs"].values() if _expects_defect(v)]
             costs = [r["cost"] for r in rep["rows"] if r.get("cost") is not None]
-            lines.append(f"  {rep['rep']}: known bugs {sum(got)}/{len(got)}, "
+            lines.append(f"  {rep['rep']}: known defects {sum(got)}/{len(got)}, "
                          f"${sum(costs):.2f} for {len(rep['rows'])} review(s)")
         for rep in scored["reps"]:
             for r in rep["rows"]:
