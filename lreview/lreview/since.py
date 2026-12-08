@@ -28,6 +28,9 @@ CREATION_FACTOR = 999
 _IDENTICAL_RE = re.compile(r"^\s*1:\s+[0-9a-f]+\s+=\s+1:\s+[0-9a-f]+")
 # After a rebase the hunk headers can differ in line numbers and in the
 # function name, and the index lines in blob IDs, with the patch the same.
+# A function name changes when the new base adds a function above the
+# hunk, which is frequent. This also accepts a hunk that moved to
+# identical context in another function, which is rare.
 _HUNK_HEADER_RE = re.compile(r"^@@ .*", re.MULTILINE)
 _INDEX_LINE_RE = re.compile(r"^index .*\n", re.MULTILINE)
 

@@ -32,8 +32,13 @@ DISPOSITIONS = ("resolved", "applies", "gone", "unknown")
 NEEDS_INTERDIFF = ("resolved", "gone")  # evidence must quote the interdiff
 RESULT_NAME = "disposition.json"        # in results_dir
 MODE = "disposition"
+GERRIT_FILES = ("/COMMIT_MSG", "/PATCHSET_LEVEL", "/MERGE_LIST")
 
 DEFAULT_TIMEOUT = 1800
+# The prompt goes in a system-prompt file: as the -p argument, a large
+# one passes Linux's 128 KiB limit for one argument.
+START_MESSAGE = ("Give the dispositions that the system prompt asks for, "
+                 "and write ./disposition.json.")
 INLINE_LIMIT = 48 * 1024
 EVIDENCE_LIMIT = 2000
 MIN_EVIDENCE_LINE = 6
@@ -175,7 +180,7 @@ def map_line(repo: Path, base: str, new: str, path: str,
     from .worktree import run_git
     if line is None or path.startswith("/"):
         return line, None
-    diff = run_git(repo, "diff", "-U0", "--no-color", base, new, "--",
+    diff = run_git(repo, "--literal-pathspecs", "diff", "-U0", "--no-color", base, new, "--",
                    path, check=False).stdout
     offset = 0
     for text in diff.splitlines():
@@ -277,8 +282,20 @@ def _norm(line: str) -> str:
     return line.lstrip(" \t+-").rstrip()
 
 
+def _changed(line: str) -> Optional[str]:
+    """The text of a changed line of a range-diff or a plain diff."""
+    if line.startswith("    ") and line[4:5] in ("+", "-"):
+        return line[5:]
+    if line[:1] in ("+", "-") and not line.startswith(("+++ ", "--- ")):
+        return line[1:]
+    return None
+
+
 def interdiff_lines(text: str) -> set:
-    return {n for n in map(_norm, text.splitlines()) if n}
+    """The changed lines of an interdiff: a quoted context line or
+    commit message line proves no fix."""
+    changed = (_changed(line) for line in text.splitlines())
+    return {n for n in map(_norm, filter(None, changed)) if n}
 
 
 def _evidence_text(value) -> str:
@@ -305,6 +322,8 @@ def _check_applies(repo: Path, new: str, answer: dict) -> tuple:
     if not isinstance(path, str) or not path.strip():
         return None, None, "applies without a file"
     if path.startswith("/"):
+        if path not in GERRIT_FILES:
+            return path, line, f"applies names {path}, which is not in the repository"
         if answer.get("new_line") is not None and (line is None
                                                    or line < 1):
             return path, None, "applies with a line outside the file"
@@ -430,7 +449,10 @@ def run_agent(cfg: DispositionConfig, slug: str, new: str, prompt: str,
         if answer.exists():
             answer.unlink()
         agent = get_agent("claude")
-        cmd = agent.build_cmd(model, effort, [], prompt, lean=True)
+        prompt_file = log_path.with_suffix(".prompt.md")
+        prompt_file.write_text(prompt)
+        cmd = agent.build_cmd(model, effort, [], START_MESSAGE, lean=True,
+                              system_file=str(prompt_file))
         _log(f"[{slug}] disposition started")
         start = time.monotonic()
         try:

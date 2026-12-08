@@ -2177,7 +2177,8 @@ def build_parser() -> argparse.ArgumentParser:
                         help="Where the worktree goes (default: as for run)")
     disp_p.add_argument("--model", default=None,
                         help="Claude model (default: as for run)")
-    disp_p.add_argument("--effort", default=None,
+    disp_p.add_argument("--effort",
+                        default=os.environ.get("LREVIEW_EFFORT"),
                         help="Reasoning effort (default: as for run)")
     disp_p.add_argument(
         "--timeout", type=_seconds, default=DISPOSITION_TIMEOUT,
