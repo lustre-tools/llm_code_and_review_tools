@@ -500,6 +500,12 @@ def summarize(scored: dict, judge: bool = False) -> dict:
     # acts on (defect) findings only would pass it by.
     untagged = sorted({f"{case}/{bug}" for case, bug, v in defects
                        if _found(v, judge) and not _found(v, judge, True)})
+    # A found bug of another class that a finding marked (defect): the
+    # reader acts on it, and --validate spends a VM run on it.
+    others = [x for x in bugs if not _expects_defect(x[2])
+              and _found(x[2], judge)]
+    overmarked = sorted({f"{case}/{bug}" for case, bug, v in others
+                         if _found(v, judge, True)})
     complete = [r for r in rows if r["complete"]]
 
     def mean(key):
@@ -526,6 +532,10 @@ def summarize(scored: dict, judge: bool = False) -> dict:
         "defects_found": sum(_found(v, judge) for _, _, v in defects),
         "defect_chances": len(defects),
         "untagged": untagged,
+        "others_overmarked": sum(_found(v, judge, True)
+                                 for _, _, v in others),
+        "others_found": len(others),
+        "overmarked": overmarked,
         "bugs_found_any_rep": sum(union.values()),
         "bugs_known": len(union),
         "leaked": sum(1 for r in rows if r.get("leaked")),
@@ -676,7 +686,8 @@ def compare(base: list, variant: list, judge: bool = False,
     both = sorted(set(bc) & set(vc) & set(by_case))
     again = {"lost", "gained", "weaker", "thin"}
     sub = {} if tagged else {
-        "tagged": compare(base, variant, judge, without, tagged=True)}
+        "tagged": compare(base, variant, judge, without, tagged=True),
+        "overmarked": [_overmarks(base, judge), _overmarks(variant, judge)]}
     return {
         **sub,
         "baseline": [s["label"] for s in base],
@@ -695,6 +706,14 @@ def compare(base: list, variant: list, judge: bool = False,
                             - {k for k in set(b) ^ set(v)
                                if k[1] in without}),
     }
+
+
+def _overmarks(scoreds: list, judge: bool) -> list:
+    """[marked (defect), found] over the arms' known bugs of a class
+    other than defect."""
+    sums = [summarize(s, judge) for s in scoreds]
+    return [sum(s["others_overmarked"] for s in sums),
+            sum(s["others_found"] for s in sums)]
 
 
 def render_compare(c: dict, differences: dict) -> str:
@@ -750,6 +769,11 @@ def render_compare(c: dict, differences: dict) -> str:
                     f"{r['case']}/{r['bug']} {r['baseline'][0]}/"
                     f"{r['baseline'][1]} -> {r['variant'][0]}/"
                     f"{r['variant'][1]}" for r in rows))
+    over = c.get("overmarked")
+    if over and (over[0][1] or over[1][1]):
+        (bk, bn), (vk, vn) = over
+        lines += ["", f"known bugs of another class marked (defect), of "
+                  f"those found: baseline {bk}/{bn}, variant {vk}/{vn}"]
     if c["repeat"]:
         lines += ["", "One run of a bug proves nothing; worth repeating: "
                   "--cases " + ",".join(c["repeat"])]
@@ -760,7 +784,8 @@ def render(scoreds: list, judge: bool = False) -> str:
     lines = []
     head = (f"{'arm':28s} {'reviews':>7s} {'$/review':>9s} {'Mtok':>5s} {'min':>5s} "
             f"{'calls':>5s} {'peak':>6s} {'finds':>5s} {'dfcts':>5s} "
-            f"{'bugs/run':>9s} {'any run':>8s} {'tagged':>8s}")
+            f"{'bugs/run':>9s} {'any run':>8s} {'tagged':>8s} "
+            f"{'over':>6s}")
     lines.append(head)
     for scored in scoreds:
         s = summarize(scored, judge)
@@ -772,6 +797,8 @@ def render(scoreds: list, judge: bool = False) -> str:
                   if s["defects_found"] else "-")
         dfcts = (s["defects_mean"] if s["defects_mean"] is not None
                  else "-")
+        over = (f"{s['others_overmarked']}/{s['others_found']}"
+                if s["others_found"] else "-")
         lines.append(
             f"{s['label'][:28]:28s} {s['reviews']:7d} "
             f"{_cost_cell(s):>9s} "
@@ -781,7 +808,7 @@ def render(scoreds: list, judge: bool = False) -> str:
             f"{(s['peak_mean'] or 0) / 1000:5.0f}K "
             f"{s['findings_mean'] if s['findings_mean'] is not None else '-':>5} "
             f"{dfcts:>5} "
-            f"{recall:>9s} {anyrep:>8s} {tagged:>8s}")
+            f"{recall:>9s} {anyrep:>8s} {tagged:>8s} {over:>6s}")
     lines.append("")
     leaky = [summarize(sc, judge)["label"] for sc in scoreds
              if summarize(sc, judge)["leaked"]]
@@ -799,13 +826,19 @@ def render(scoreds: list, judge: bool = False) -> str:
     lines.append("dfcts: findings marked (defect) per review.  tagged: "
                  "of the known defects found, how many a finding marked "
                  "(defect); a reader who acts only on (defect) findings "
-                 "misses the rest.  Per case: + found, - missed, ~ a "
-                 "defect found but not marked (defect).")
+                 "misses the rest.  over: of the known bugs of another "
+                 "class (minor, style...) found, how many a finding "
+                 "marked (defect).  Per case: + found, - missed, ~ a "
+                 "defect found but not marked (defect), ! a bug of "
+                 "another class marked (defect).")
     for scored in scoreds:
         s = summarize(scored, judge)
         if s["untagged"]:
             lines.append(f"Found but not marked (defect) in {s['label']}: "
                          + ", ".join(s["untagged"]))
+        if s["overmarked"]:
+            lines.append(f"Marked (defect) but not a defect in "
+                         f"{s['label']}: " + ", ".join(s["overmarked"]))
     lines.append("bugs/run: known bugs found, over every review of a case "
                  "with known bugs; any run: found in at least one rep.  "
                  + ("Verdicts from the LLM judge." if judge else
@@ -837,11 +870,12 @@ def render(scoreds: list, judge: bool = False) -> str:
 
 
 def _mark(verdict: dict, judge: bool) -> str:
-    """+ found, - missed, ~ a defect found but not marked (defect)."""
+    """+ found, - missed, ~ a defect found but not marked (defect),
+    ! a bug of another class marked (defect)."""
     if not _found(verdict, judge):
         return "-"
-    if _expects_defect(verdict) and not _found(verdict, judge, True):
-        return "~"
+    if _expects_defect(verdict) != _found(verdict, judge, True):
+        return "~" if _expects_defect(verdict) else "!"
     return "+"
 
 

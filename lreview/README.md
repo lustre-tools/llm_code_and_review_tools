@@ -622,7 +622,9 @@ otherwise. A known defect counts as *tagged* only if a matching inline
 finding starts with `(defect)`. A `(minor)` finding, an unmarked finding,
 or the overall message can find the bug, but none of them tags it. A
 reader who acts only on `(defect)` findings would miss such a bug, and
-`--validate` does not test it. The sets:
+`--validate` does not test it. The opposite error also counts: a known
+bug of another class, such as `minor`, that a finding marks `(defect)`
+is *over-marked*. The sets:
 
 - `quick` (the default): 8 cheap cases, about $4 a pass, mixing bugs that
   separate configurations with easy ones as regression guards. For cost
@@ -658,7 +660,8 @@ not share (agent version, prompts, model); lreview's own uncommitted changes
 do not show there. Give the baseline at least two runs: with one, a
 difference is only listed. A last section compares the known defects
 marked `(defect)` in the same way. A bug that stays found, but is now
-marked `(minor)`, shows there as lost.
+marked `(minor)`, shows there as lost. A last line gives the over-marked
+bugs of each side.
 
 - Each case is reviewed in its own repository (`<bench-dir>/repos/<case>`)
   that reaches only that case's history: the commits are fetched by
@@ -681,9 +684,12 @@ marked `(minor)`, shows there as lost.
 - `report` gives per arm: mean cost, wall time, calls, peak context,
   findings per review, `(defect)` findings per review (`dfcts`), known
   bugs found per review and in any rep, and `tagged`: how many of the
-  known defects found were marked `(defect)`. It names the defects found
-  but not marked. Then it gives each rep's and each case's results: `+`
-  found, `-` missed, `~` a defect found but not marked `(defect)`.
+  known defects found were marked `(defect)`, and `over`: how many of
+  the known bugs of another class found were marked `(defect)`. It names
+  the defects found but not marked, and the bugs over-marked. Then it
+  gives each rep's and each case's results: `+` found, `-` missed, `~` a
+  defect found but not marked `(defect)`, `!` a bug of another class
+  marked `(defect)`.
   `--by-bug` adds `(Nu)` to a cell when N reviews found the defect but
   did not mark it. Read `tagged` with `dfcts`: a reviewer that marks
   every finding `(defect)` gets a full `tagged` score. Matching is by

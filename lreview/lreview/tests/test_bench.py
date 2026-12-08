@@ -162,6 +162,26 @@ def test_a_minor_bug_has_no_defect_to_lose(tmp_path):
     assert s["bugs_found"] == 1 and s["defect_chances"] == 0
     assert s["untagged"] == []
     assert "b1+" in bench.render([bench.score(label, [case])])
+    assert s["others_found"] == 1 and s["others_overmarked"] == 0
+
+
+def test_a_minor_bug_marked_defect_is_overmarked(tmp_path):
+    label = tmp_path / "arm"
+    _rep(label, 1, "c1", ["(defect) a is uninitialized"])
+    _rep(label, 2, "c1", ["(minor) a is uninitialized"])
+    _rep(label, 3, "c1", ["nothing here"])
+    case = _case("0" * 40)
+    case["bugs"][0]["class"] = "minor"
+    scored = bench.score(label, [case])
+    s = bench.summarize(scored)
+    assert (s["others_overmarked"], s["others_found"]) == (1, 2)
+    assert s["overmarked"] == ["c1/b1"] and s["untagged"] == []
+    text = bench.render([scored])
+    assert "b1!" in text and "b1+" in text and "b1-" in text
+    assert "Marked (defect) but not a defect in arm: c1/b1" in text
+    c = bench.compare([scored], [scored])
+    assert c["overmarked"] == [[1, 2], [1, 2]]
+    assert "baseline 1/2, variant 1/2" in bench.render_compare(c, {})
 
 
 def test_judge_names_the_finding_that_carries_the_marker(
