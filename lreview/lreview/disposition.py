@@ -397,8 +397,18 @@ class Outcome:
     answers: Optional[dict] = None
 
 
+def _logged_cost(log_path: Path) -> Optional[float]:
+    """The cost of the model calls in a log with no final usage."""
+    from .telemetry import parse_log
+    try:
+        calls = parse_log(log_path).calls
+    except Exception:  # noqa: BLE001 - an unreadable log has no cost
+        return None
+    return round(sum(c.cost for c in calls), 6) if calls else None
+
+
 def run_agent(cfg: DispositionConfig, slug: str, new: str, prompt: str,
-              model: str) -> Outcome:
+              model: str, effort: Optional[str]) -> Outcome:
     """Run the lean agent in a fresh worktree at NEW and read its file.
     Never raises for a failed agent: the outcome says what happened."""
     from . import worktree as wt
@@ -420,7 +430,7 @@ def run_agent(cfg: DispositionConfig, slug: str, new: str, prompt: str,
         if answer.exists():
             answer.unlink()
         agent = get_agent("claude")
-        cmd = agent.build_cmd(model, cfg.effort, [], prompt, lean=True)
+        cmd = agent.build_cmd(model, effort, [], prompt, lean=True)
         _log(f"[{slug}] disposition started")
         start = time.monotonic()
         try:
@@ -438,6 +448,8 @@ def run_agent(cfg: DispositionConfig, slug: str, new: str, prompt: str,
             out.status, out.error = "failed", str(exc)
         out.duration_s = round(time.monotonic() - start)
         tokens, out.cost_usd = parse_final_usage(log_path)
+        if out.cost_usd is None:
+            out.cost_usd = _logged_cost(log_path)
         out.tokens = tokens if tokens is not None else live_token_count(
             log_path)
         out.model = detect_model(log_path, model)
@@ -469,7 +481,8 @@ def summary_entry(new_ref: str, new: str,
         "counts": counts(result["findings"]) if result else None,
         "agent": "claude" if out.ran else None, "model": out.model,
         "effort": effort if out.ran else None,
-        "tokens": out.tokens or 0, "cost_usd": out.cost_usd or 0.0,
+        "tokens": out.tokens if out.ran else 0,
+        "cost_usd": out.cost_usd if out.ran else 0.0,
         "duration_s": out.duration_s,
         "json": RESULT_NAME if result else None, "log": out.log,
         "error": out.error,
@@ -494,6 +507,8 @@ def run(cfg: DispositionConfig) -> int:
     from .cli import resolve_model
 
     repo = cfg.repo
+    cfg.results_dir.mkdir(parents=True, exist_ok=True)
+    (cfg.results_dir / RESULT_NAME).unlink(missing_ok=True)
     if not is_git_repo(repo):
         print(f"error: {repo} is not a git repository (--repo)")
         return 1
@@ -526,8 +541,6 @@ def run(cfg: DispositionConfig) -> int:
         print(f"warning: no finding has the key {key}; reply ignored")
 
     results_dir = cfg.results_dir
-    results_dir.mkdir(parents=True, exist_ok=True)
-    (results_dir / RESULT_NAME).unlink(missing_ok=True)
     subject = commit_subject(repo, new)
     slug = LocalChange(ref_name=cfg.new, sha=new, subject=subject).slug
 
@@ -549,7 +562,7 @@ def run(cfg: DispositionConfig) -> int:
     out = Outcome()
     if to_ask:
         prompt = build_prompt(new, to_ask, bases, replies)
-        out = run_agent(cfg, slug, new, prompt, model)
+        out = run_agent(cfg, slug, new, prompt, model, effort)
         if out.error is None:
             for item in normalize(repo, new, out.answers, to_ask, bases):
                 done[item["id"]] = item
@@ -559,7 +572,8 @@ def run(cfg: DispositionConfig) -> int:
         result = {
             "old": old, "old_ref": cfg.old, "new": new, "new_ref": cfg.new,
             "agent_ran": out.ran, "model": out.model if out.ran else None,
-            "tokens": out.tokens or 0, "cost_usd": out.cost_usd or 0.0,
+            "tokens": out.tokens if out.ran else 0,
+            "cost_usd": out.cost_usd if out.ran else 0.0,
             "duration_s": out.duration_s, "counts": counts(items),
             "findings": items}
         write_atomic(results_dir / RESULT_NAME, result)

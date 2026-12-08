@@ -374,6 +374,28 @@ class TestUsage:
         assert "ancestor" in capsys.readouterr().out
         assert not (tmp_path / "results" / d.RESULT_NAME).exists()
 
+    def test_early_failure_removes_an_earlier_result(self, repo, tmp_path,
+                                                     capsys):
+        new = rev_parse(repo, "HEAD")
+        stale = tmp_path / "results" / d.RESULT_NAME
+        stale.parent.mkdir()
+        stale.write_text("{}")
+        spec = _write(tmp_path, "f.json", _spec(_finding()))
+        assert d.run(_cfg(tmp_path, repo, "nope", new, spec)) == 1
+        assert not stale.exists()
+
+    def test_resolved_effort_reaches_the_agent(self, repo, tmp_path,
+                                               monkeypatch):
+        monkeypatch.setattr("lreview.models.resolve_effort",
+                            lambda agent, effort: effort or "high")
+        agent = Agent(monkeypatch, answer={"findings": []})
+        v1 = rev_parse(repo, "HEAD")
+        v2 = _amend(repo)
+        spec = _write(tmp_path, "f.json", _spec(_finding()))
+        assert d.run(_cfg(tmp_path, repo, v1, v2, spec)) == 0
+        cmd = agent.calls[0]["cmd"]
+        assert "high" in cmd and _summary(tmp_path)["effort"] == "high"
+
     def test_unknown_old(self, repo, tmp_path, capsys):
         new = rev_parse(repo, "HEAD")
         spec = _write(tmp_path, "f.json", _spec(_finding()))

@@ -99,12 +99,13 @@ def resolve_since(repo, ref: str, sha: str) -> SinceFocus:
     try:
         out = run_git(repo, "-c", "color.ui=never",
                       *range_diff_args(since, sha)).stdout
+        unchanged = (bool(_IDENTICAL_RE.match(out))
+                     or same_patch(repo, since, sha))
     except GitError as exc:
         raise ValueError(f"cannot compare {since[:12]} with {sha[:12]}: "
                          f"{exc}") from exc
     return SinceFocus(ref, since, same_base=old_parent == new_parent,
-                      unchanged=bool(_IDENTICAL_RE.match(out))
-                      or same_patch(repo, since, sha))
+                      unchanged=unchanged)
 
 
 def focus_label(focus: SinceFocus) -> str:
