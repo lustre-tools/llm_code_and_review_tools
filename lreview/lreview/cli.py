@@ -34,6 +34,7 @@ from .defaults import (
     DEFAULT_JOBS, DEFAULT_LEAN, DEFAULT_LENS_AGENTS, DEFAULT_MODE, DEFAULT_PREFIX, DEFAULT_PRELOAD,
     DEFAULT_RESULTS_DIRNAME, DEFAULT_STALL_RETRY, DEFAULT_STALL_TIMEOUT,
     DEFAULT_TIMEOUT, DEFAULT_WORKTREES_DIRNAME)
+from .disposition import DEFAULT_TIMEOUT as DISPOSITION_TIMEOUT
 from .gerrit import resolve_change
 from .poster import post_results
 from .runner import (
@@ -1422,6 +1423,22 @@ def cmd_validate(args) -> int:
     return 1 if failed else 0
 
 
+def cmd_disposition(args) -> int:
+    from . import disposition
+    repo = Path(args.repo).expanduser().resolve()
+    results_dir = Path(args.results_dir).expanduser().resolve()
+    cfg = disposition.DispositionConfig(
+        repo=repo, old=args.old, new=args.new,
+        findings_files=args.findings, results_dir=results_dir,
+        worktrees_dir=(Path(args.worktrees_dir).expanduser().resolve()
+                       if args.worktrees_dir
+                       else default_worktrees_dir(repo, results_dir)),
+        replies_file=args.replies, model=args.model, effort=args.effort,
+        timeout=args.timeout, stall_timeout=args.stall_timeout,
+        keep_worktree=args.keep_worktree)
+    return disposition.run(cfg)
+
+
 def cmd_post(args) -> int:
     results_dir = Path(args.results_dir).expanduser().resolve()
 
@@ -2132,6 +2149,48 @@ def build_parser() -> argparse.ArgumentParser:
              "comment. A report is attached only once. Needs the jira "
              "tool with write access")
     validate_p.set_defaults(func=cmd_validate)
+
+    disp_p = sub.add_parser(
+        "disposition",
+        help="Say what became of the findings of an earlier review in "
+             "a later version of the commit")
+    disp_p.add_argument("--repo", default=".",
+                        help="Git repository with both commits (default: "
+                             "cwd)")
+    disp_p.add_argument("--old", required=True,
+                        help="The commit the findings were reviewed on")
+    disp_p.add_argument("--new", required=True,
+                        help="The later version of the commit")
+    disp_p.add_argument(
+        "--findings", action="append", required=True, metavar="FILE",
+        help="A gerrit-review.json file with the earlier findings; give "
+             "the option more than once to merge files")
+    disp_p.add_argument(
+        "--replies", default=None, metavar="FILE",
+        help="JSON object: finding key -> reply text or list of texts; "
+             "the agent checks each reply as a claim")
+    disp_p.add_argument(
+        "--results-dir", default=default_results_dir(),
+        help="Where disposition.json and summary.json go (default: as "
+             "for run)")
+    disp_p.add_argument("--worktrees-dir", default=None,
+                        help="Where the worktree goes (default: as for run)")
+    disp_p.add_argument("--model", default=None,
+                        help="Claude model (default: as for run)")
+    disp_p.add_argument("--effort", default=None,
+                        help="Reasoning effort (default: as for run)")
+    disp_p.add_argument(
+        "--timeout", type=_seconds, default=DISPOSITION_TIMEOUT,
+        metavar="SECS",
+        help=f"Limit for the agent (default: {DISPOSITION_TIMEOUT})")
+    disp_p.add_argument(
+        "--stall-timeout", type=_seconds, default=default_stall_timeout(),
+        metavar="SECS",
+        help="End the pass as stalled when the agent writes nothing for "
+             "SECS seconds; 0 never does (default: as for run)")
+    disp_p.add_argument("--keep-worktree", action="store_true",
+                        help="Keep the worktree")
+    disp_p.set_defaults(func=cmd_disposition)
 
     post_p = sub.add_parser(
         "post", help="Post previously collected results to Gerrit")
