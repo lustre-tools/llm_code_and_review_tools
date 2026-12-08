@@ -1,5 +1,6 @@
 {
  "version": 1,
+ "truth_version": 1,
  "description": "lreview benchmark: merged Lustre changes with bugs a later commit fixed, found from Fixes: trailers, git blame of bug-fix commits (SZZ) and same-ticket follow-ups (the last two vetted by Claude reading both commits). Each bug has a summary for the LLM judge, regex match sets (a finding matches a set when it matches every pattern in it), and its measured hit rate. Sets: 'quick' (a few cheap cases for cost checks and quick verification), 'eval' (cases whose bugs the default setup finds at least sometimes), 'hard' (cases whose bugs it never found), 'all'.",
  "cases": [
   {
