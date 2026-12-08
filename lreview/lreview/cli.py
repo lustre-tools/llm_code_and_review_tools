@@ -932,16 +932,71 @@ def cmd_bench(args) -> int:
                 else bench_dir / d for d in args.labels] or sorted(
             (p for p in bench_dir.iterdir()
              if (p / bench.RUN_FILE).exists()), key=lambda p: p.name)
-        scoreds = [bench.score(d, data["cases"], judge=args.judge)
-                   for d in dirs]
+        judge = args.judge or args.assign
+        scoreds = [bench.score(d, data["cases"], judge=args.judge,
+                               assign=args.assign) for d in dirs]
         if args.json:
             import json as _json
-            print(_json.dumps([{"summary": bench.summarize(s, args.judge),
-                                **s} for s in scoreds], indent=1))
+            print(_json.dumps([{"truth_version": data.get("truth_version"),
+                                "summary": bench.summarize(s, judge), **s}
+                               for s in scoreds], indent=1))
         elif args.by_bug:
-            print(bench.render_bugs(scoreds, judge=args.judge))
+            print(bench.render_bugs(scoreds, judge=judge))
         else:
-            print(bench.render(scoreds, judge=args.judge))
+            print(f"truth version {data.get('truth_version', '-')}\n")
+            print(bench.render(scoreds, judge=judge))
+        return 0
+
+    if args.bench_cmd in ("unknown", "adjudicate"):
+        arm = (Path(args.label).expanduser()
+               if Path(args.label).expanduser().is_dir()
+               else bench_dir / args.label)
+        if not arm.is_dir():
+            print(f"error: no such arm: {arm}")
+            return 1
+        scored = bench.score(arm, cases, assign=True)
+        unknowns = bench.unknown_findings(arm, scored)
+        failed = sum(1 for rep in scored["reps"] for r in rep["rows"]
+                     if r["complete"] and "assigned" not in r)
+        if failed:
+            print(f"warning: the assignment failed for {failed} review(s); "
+                  "run the command again to ask for them",
+                  file=sys.stderr)
+        if args.bench_cmd == "unknown":
+            if args.json:
+                import json as _json
+                print(_json.dumps(unknowns, indent=1))
+            else:
+                for u in unknowns:
+                    print(f"{u['case']} {u['rep']}: {u['finding']}\n")
+                print(f"{len(unknowns)} finding(s) match no issue")
+            return 0
+        if not unknowns:
+            print("no finding without an issue: nothing to adjudicate")
+            return 0
+        out = Path(args.out).expanduser()
+        source = Path(args.repo).expanduser().resolve() if args.repo else None
+        try:
+            repos = bench.prepare_repos(
+                bench_dir, [c for c in cases
+                            if c["id"] in {u["case"] for u in unknowns}],
+                source)
+        except (subprocess.SubprocessError, RuntimeError) as exc:
+            print(f"error: {exc}")
+            return 1
+        print(f"bench: verifying {len(unknowns)} finding(s) in "
+              f"{len({u['case'] for u in unknowns})} case(s)")
+        written = bench.adjudicate(
+            unknowns, cases, repos, out, bench_dir / "worktrees",
+            history=source, jobs=args.jobs,
+            verify=lambda *a: bench.verify_unknowns(*a, model=args.model),
+            meta={"arm": arm.name,
+                  "truth_version": data.get("truth_version")})
+        errors = [c for c, v in written["cases"].items() if "error" in v]
+        print(f"proposals in {out}; edit cases.json by hand from them")
+        if errors:
+            print(f"no valid verdict for: {', '.join(errors)}")
+            return 1
         return 0
 
     if args.bench_cmd == "compare":
@@ -959,10 +1014,11 @@ def cmd_bench(args) -> int:
                   + ", ".join(sorted(d.name for d in overlap)))
             return 1
         result = bench.compare(
-            [bench.score(d, data["cases"], judge=args.judge) for d in base],
-            [bench.score(d, data["cases"], judge=args.judge)
-             for d in variant],
-            judge=args.judge,
+            [bench.score(d, data["cases"], judge=args.judge,
+                         assign=args.assign) for d in base],
+            [bench.score(d, data["cases"], judge=args.judge,
+                         assign=args.assign) for d in variant],
+            judge=args.judge or args.assign,
             without=tuple(filter(None, (args.without or "").split(","))))
         differences = bench.environment_differences(
             bench.environments(base), bench.environments(variant))
@@ -1947,10 +2003,17 @@ def build_parser() -> argparse.ArgumentParser:
         "labels", nargs="*",
         help="Arm labels or directories (default: every arm in the bench "
         "dir)")
-    bench_report.add_argument(
+    verdicts = bench_report.add_mutually_exclusive_group()
+    verdicts.add_argument(
         "--judge", action="store_true",
         help="Ask an LLM whether each finding is the known bug, instead "
              "of the cases' regex patterns (cached per rep)")
+    verdicts.add_argument(
+        "--assign", action="store_true",
+        help="One LLM call for each review assigns each finding to one "
+             "issue of the case or to none (cached per rep); adds "
+             "unknown, false alarms, (defect) precision and the marking "
+             "matrix")
     bench_report.add_argument(
         "--by-bug", action="store_true",
         help="Each known bug's hit rate in each arm, instead of the summary")
@@ -1969,12 +2032,44 @@ def build_parser() -> argparse.ArgumentParser:
     bench_compare.add_argument(
         "--without", metavar="BUG,...",
         help="Known bugs to leave out, such as a label found to be wrong")
-    bench_compare.add_argument(
+    verdicts = bench_compare.add_mutually_exclusive_group()
+    verdicts.add_argument(
         "--judge", action="store_true",
         help="Verdicts from the LLM judge instead of the regex patterns "
              "(cached per rep)")
+    verdicts.add_argument(
+        "--assign", action="store_true",
+        help="Verdicts from the LLM assignment of each finding to one "
+             "issue (cached per rep)")
     bench_compare.add_argument("--json", action="store_true")
     bench_compare.set_defaults(func=cmd_bench)
+
+    bench_unknown = bench_sub.add_parser(
+        "unknown", help="An arm's findings that match no issue of their "
+                        "case (asks the LLM assignment, cached per rep)")
+    bench_common(bench_unknown)
+    bench_unknown.add_argument("label", help="Arm label or directory")
+    bench_unknown.add_argument("--json", action="store_true")
+    bench_unknown.set_defaults(func=cmd_bench, set="all")
+
+    bench_adjudicate = bench_sub.add_parser(
+        "adjudicate", help="Verify an arm's unknown findings and write "
+                           "proposed issue entries to a file (never "
+                           "edits the case file)")
+    bench_common(bench_adjudicate)
+    bench_adjudicate.add_argument("label", help="Arm label or directory")
+    bench_adjudicate.add_argument(
+        "--out", "-o", required=True,
+        help="Where to write the proposed issues (JSON)")
+    bench_adjudicate.add_argument(
+        "--repo", help="A lustre-release checkout: the verifier reads "
+                       "the later history there to find a later fix")
+    bench_adjudicate.add_argument(
+        "--model", default="opus", help="The verifier's model "
+                                        "(default: opus)")
+    bench_adjudicate.add_argument("--jobs", "-j", type=_positive_int,
+                                  default=2)
+    bench_adjudicate.set_defaults(func=cmd_bench, set="all")
 
     stats_p = sub.add_parser(
         "stats", help="Where reviews spent their time and money")

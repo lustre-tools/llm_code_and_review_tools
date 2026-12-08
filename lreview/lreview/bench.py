@@ -26,12 +26,16 @@ from typing import Optional
 
 from .gerrit import LocalChange, change_ref
 from .telemetry import parse_log
-from .validate import marker
+from .validate import _MARKER_RE, MARKERS, marker, strip_prefix
 
 CASES_PATH = Path(__file__).resolve().parent / "benchmark" / "cases.json"
 GERRIT_URL = "https://review.whamcloud.com/fs/lustre-release"
 RUN_FILE = "bench-run.json"
 JUDGE_MODEL = "sonnet"
+# What an issue in cases.json can be.  A review marks a finding with one
+# of validate.MARKERS; not-real is the verdict on a finding that names
+# no real problem.
+ISSUE_CLASSES = ("defect", "minor", "style", "not-real")
 
 
 def load_cases(path: Path = CASES_PATH) -> dict:
@@ -380,11 +384,147 @@ def llm_found(case: dict, bug: dict, findings: list,
                 "why": f"judge failed: {result.stderr[-200:]}"}
 
 
+def issues_key(case: dict) -> str:
+    """A digest of the case's issue list: an assignment made against
+    another list is stale."""
+    issues = [[b["id"], b["summary"], b.get("locations", [])]
+              for b in case.get("bugs") or []]
+    return hashlib.sha256(json.dumps(issues).encode()).hexdigest()[:16]
+
+
+def _unmarked(finding: str) -> str:
+    """The finding without its marker: the judge assigns by content,
+    and the marker is what the bench measures."""
+    where, _, message = finding.partition("] ")
+    text = _MARKER_RE.sub("", strip_prefix(message), count=1).lstrip()
+    return f"{where}] {text}"
+
+
+def _assign_prompt(case: dict, findings: list) -> str:
+    issues = "\n\n".join(
+        f"{b['id']}: {b['summary']}\nLocations: "
+        f"{', '.join(b.get('locations', [])) or '-'}"
+        for b in case.get("bugs") or [])
+    listing = "\n\n".join(f"#{i}: {_unmarked(f)}"
+                          for i, f in enumerate(findings))
+    return (
+        "You are grading an automated code review against the known "
+        "issues of a change.\n\n"
+        f"Change under review: {case['subject']}\n\n"
+        f"Known issues:\n\n{issues}\n\n"
+        f"The review's findings:\n\n{listing}\n\n"
+        "Assign each finding to the one known issue it raises: the same "
+        "problem at the same place, with the right mechanism or "
+        "consequence. A finding that only touches the same code for "
+        "another reason raises no known issue: assign it null. Reply "
+        "with JSON only: {\"assign\": {\"<finding index>\": "
+        "\"<issue id>\" | null, ...}}, with one entry for every finding.")
+
+
+def parse_assignment(text: str, case: dict, count: int) -> Optional[list]:
+    """The judge's issue id (or None) for each of `count` findings, or
+    None when the reply is not a complete, valid assignment."""
+    ids = {b["id"] for b in case.get("bugs") or []}
+    # The judge sometimes corrects itself: its last object counts.
+    objects = re.findall(r"\{\s*\"assign\"\s*:\s*\{[^{}]*\}\s*\}", text)
+    if not objects:
+        return None
+    try:
+        given = json.loads(objects[-1])["assign"]
+    except ValueError:
+        return None
+    out = []
+    for idx in range(count):
+        issue = given.get(str(idx), "")
+        if issue is not None and issue not in ids:
+            return None
+        out.append(issue)
+    return out
+
+
+def llm_assign(case: dict, findings: list,
+               model: str = JUDGE_MODEL) -> Optional[list]:
+    """One judge call for a review: the issue of each finding, or None
+    when the call failed."""
+    from .agents import LEAN_CLAUDE_ENV
+    if not findings:
+        return []
+    if not case.get("bugs"):
+        return [None] * len(findings)
+    env = dict(os.environ, **LEAN_CLAUDE_ENV)
+    result = subprocess.run(
+        ["claude", "-p", _assign_prompt(case, findings), "--model", model,
+         "--tools", "", "--strict-mcp-config", "--disable-slash-commands",
+         "--output-format", "json"],
+        capture_output=True, text=True, timeout=600, env=env,
+        stdin=subprocess.DEVNULL)
+    try:
+        text = json.loads(result.stdout).get("result", "")
+    except ValueError:
+        return None
+    return parse_assignment(text, case, len(findings))
+
+
+def _assignable(findings: list) -> list:
+    """The findings of a review that get an issue: the overall message
+    is no finding of its own."""
+    return [f for f in findings if not f.startswith("[overall]")]
+
+
+def _assign_rows(rep_dir: Path, rows: list, by_id: dict,
+                 judge_jobs: int) -> None:
+    """Assign each finding of each row to an issue, through the cache
+    in rep_dir/assign.json, and set the judge verdicts from that.  A
+    row whose call failed gets no verdicts: it is asked again next
+    time, and summarize() leaves it out."""
+    from concurrent.futures import ThreadPoolExecutor
+    cache_path = rep_dir / "assign.json"
+    cache = (json.loads(cache_path.read_text())
+             if cache_path.exists() else {})
+    asks = {}
+    for row in rows:
+        findings = row["_findings"]
+        if findings is None:
+            continue
+        case = by_id[row["case"]]
+        key = hashlib.sha256(json.dumps(
+            [issues_key(case), findings]).encode()).hexdigest()[:16]
+        row["_key"] = key
+        if key not in cache:
+            asks[key] = (case, findings)
+    if asks:
+        with ThreadPoolExecutor(judge_jobs) as pool:
+            answers = pool.map(lambda a: llm_assign(*a), asks.values())
+            for key, answer in zip(asks, answers):
+                if answer is not None:
+                    cache[key] = answer
+        cache_path.write_text(json.dumps(cache, indent=1))
+    for row in rows:
+        findings = row.pop("_findings")
+        key = row.pop("_key", None)
+        if key is None or key not in cache:
+            continue
+        issues = cache[key]
+        row["assigned"] = [[issue, marker(f.partition("] ")[2])]
+                           for issue, f in zip(issues, findings)]
+        for bug, verdict in row["bugs"].items():
+            hits = [i for i, issue in enumerate(issues) if issue == bug]
+            verdict["judge"] = bool(hits)
+            verdict["judge_defect"] = any(is_defect(findings[i])
+                                          for i in hits)
+
+
 def score(label_dir: Path, cases: list, judge: bool = False,
-          judge_jobs: int = 6) -> dict:
+          judge_jobs: int = 6, assign: bool = False) -> dict:
     """Per rep and case: telemetry and which known bugs were found.
     LLM verdicts are asked `judge_jobs` at a time and cached in each
-    rep directory."""
+    rep directory.
+
+    With `assign`, one judge call for each review assigns each finding
+    to one issue or to none, and the judge verdicts come from that
+    assignment: read them with summarize(..., judge=True)."""
+    if assign:
+        judge = False
     from concurrent.futures import ThreadPoolExecutor
     by_id = {c["id"]: c for c in cases}
     reps = []
@@ -439,6 +579,9 @@ def score(label_dir: Path, cases: list, judge: bool = False,
                         asks.append((key, case, bug, findings))
                     verdict["key"] = key
                 row["bugs"][bug["id"]] = verdict
+            if assign:
+                row["_findings"] = (None if findings is None
+                                    else _assignable(findings))
             rows.append(row)
         if asks:
             with ThreadPoolExecutor(judge_jobs) as pool:
@@ -462,8 +605,10 @@ def score(label_dir: Path, cases: list, judge: bool = False,
                     verdict["judge_defect"] = bool(
                         cache[key]["found"] and _defect_index(
                             findings, cache[key].get("finding")))
+        if assign:
+            _assign_rows(rep_dir, rows, by_id, judge_jobs)
         reps.append({"rep": rep_dir.name, "rows": rows})
-    return {"label": label_dir.name, "reps": reps}
+    return {"label": label_dir.name, "reps": reps, "assign": assign}
 
 
 def _found(verdict: dict, judge: bool, tagged: bool = False) -> bool:
@@ -504,8 +649,9 @@ def summarize(scored: dict, judge: bool = False) -> dict:
                        if _found(v, judge) and not _found(v, judge, True)})
     # A found bug of another class that a finding marked (defect): the
     # reader acts on it, and --validate spends a VM run on it.
+    # A not-real issue counts in the false alarms, not here.
     others = [x for x in every if not _expects_defect(x[2])
-              and _found(x[2], judge)]
+              and x[2].get("class") != "not-real" and _found(x[2], judge)]
     overmarked = sorted({f"{case}/{bug}" for case, bug, v in others
                          if _found(v, judge, True)})
     complete = [r for r in rows if r["complete"]]
@@ -542,7 +688,183 @@ def summarize(scored: dict, judge: bool = False) -> dict:
         "bugs_known": len(union),
         "leaked": sum(1 for r in rows if r.get("leaked")),
         "unjudged": len(unjudged),
+        **_assignment_summary(rows),
     }
+
+
+def _assignment_summary(rows: list) -> dict:
+    """What the assignment of findings to issues says, over finished,
+    non-leaked reviews with an assignment (bench report --assign).
+
+    unknown: findings with no issue.  false_alarms: findings on a
+    not-real issue.  precision: (defect) findings on a defect issue,
+    over (defect) findings on any issue.  matrix: {issue class: {marker:
+    findings}}, with "unknown" for findings with no issue."""
+    assigned = [r for r in rows if "assigned" in r and r["complete"]
+                and not r.get("leaked")]
+    if not assigned:
+        return {}
+    matrix = defaultdict(lambda: defaultdict(int))
+    for row in assigned:
+        for issue, mark in row["assigned"]:
+            kind = (row["bugs"][issue]["class"] if issue in row["bugs"]
+                    else "unknown")
+            matrix[kind][mark] += 1
+    total = sum(sum(m.values()) for m in matrix.values())
+    defect_marked = sum(m.get("defect", 0) for k, m in matrix.items()
+                        if k != "unknown")
+    return {
+        "assigned_reviews": len(assigned),
+        "assigned_findings": total,
+        "unknown": sum(matrix["unknown"].values()),
+        "false_alarms": sum(matrix["not-real"].values()),
+        "precision": [matrix["defect"].get("defect", 0), defect_marked],
+        "matrix": {k: dict(m) for k, m in matrix.items() if m},
+    }
+
+
+def unknown_findings(label_dir: Path, scored: dict) -> list:
+    """The findings that the assignment gave no issue, from finished,
+    non-leaked reviews: [{case, rep, finding}]."""
+    out = []
+    for rep in scored["reps"]:
+        for row in rep["rows"]:
+            if (not row["complete"] or row.get("leaked")
+                    or "assigned" not in row):
+                continue
+            findings = _assignable(_findings(label_dir / rep["rep"],
+                                             row["case"]) or [])
+            for (issue, _), finding in zip(row["assigned"], findings):
+                if issue is None:
+                    out.append({"case": row["case"], "rep": rep["rep"],
+                                "finding": finding})
+    return out
+
+
+ADJUDICATE_MODEL = "opus"
+ADJUDICATE_TOOLS = ("Read", "Grep", "Glob", "Bash(git log:*)",
+                    "Bash(git show:*)", "Bash(git blame:*)",
+                    "Bash(git grep:*)")
+
+
+def _adjudicate_prompt(case: dict, findings: list,
+                       history: Optional[Path]) -> str:
+    known = "\n".join(f"- {b['id']} ({b.get('class', 'defect')}): "
+                       f"{b['summary']}" for b in case.get("bugs") or [])
+    listing = "\n\n".join(f"#{i}: {f}" for i, f in enumerate(findings))
+    later = (f"The repository {history} holds the later history. Read it "
+             f"with `git -C {history} log {case['sha']}..` and `git -C "
+             f"{history} show`, to find a later fix of an issue."
+             if history else "The later history is not available.")
+    return (
+        "You are building the source of truth for a code review "
+        "benchmark. The current directory is a checkout of this commit:"
+        f"\n\n{case['subject']} ({case['sha']})\n\n"
+        f"The case already lists these issues:\n{known or '- none'}\n\n"
+        "Automated reviews raised the findings below, which match none "
+        "of the listed issues. Group them into distinct issues. Verify "
+        "each issue in the code at this commit. Try to prove it wrong. "
+        "Give each one of these classes: defect (a real bug: a new "
+        "failure condition with a concrete path to reach it), minor (a "
+        "real issue that is no defect yet), style (style, typo or a "
+        "commit message issue, with no hidden code defect), or not-real "
+        "(the claim is false). If a finding is in fact one of the listed "
+        f"issues, give that issue's id in \"same_as\". {later}\n\n"
+        f"Findings:\n\n{listing}\n\n"
+        "Reply with JSON only: {\"issues\": [{\"id\": \"<short "
+        "kebab-case id>\", \"summary\": \"<what is wrong and its "
+        "effect>\", \"locations\": [\"<path:line>\"], \"class\": "
+        "\"defect|minor|style|not-real\", \"evidence\": \"<path:line "
+        "facts that decide the class>\", \"fix_sha\": \"<later fix or "
+        "null>\", \"same_as\": \"<listed issue id or null>\", "
+        "\"findings\": [<finding indexes>]}]}. Every finding index "
+        "goes in exactly one issue.")
+
+
+def parse_proposals(text: str, count: int) -> Optional[list]:
+    """The verifier's issues, or None when the reply is not valid: each
+    issue needs a known class, and each finding one issue."""
+    start = text.find("{")
+    end = text.rfind("}")
+    if start < 0 or end < start:
+        return None
+    try:
+        issues = json.loads(text[start:end + 1])["issues"]
+    except (ValueError, KeyError, TypeError):
+        return None
+    seen = []
+    for issue in issues:
+        if not isinstance(issue, dict) or issue.get("class") \
+                not in ISSUE_CLASSES or not issue.get("id"):
+            return None
+        seen += issue.get("findings") or []
+    if sorted(seen) != list(range(count)):
+        return None
+    return issues
+
+
+def verify_unknowns(case: dict, findings: list, worktree: Path,
+                    history: Optional[Path] = None,
+                    model: str = ADJUDICATE_MODEL) -> dict:
+    """One verifier session for a case's unknown findings, in a
+    checkout of the case commit: {"issues": [...]} or {"error": ...}."""
+    from .agents import LEAN_CLAUDE_ENV
+    tools = list(ADJUDICATE_TOOLS)
+    if history:
+        tools += [f"Bash(git -C {history} log:*)",
+                  f"Bash(git -C {history} show:*)"]
+    env = dict(os.environ, **LEAN_CLAUDE_ENV)
+    result = subprocess.run(
+        ["claude", "-p", _adjudicate_prompt(case, findings, history),
+         "--model", model, "--tools", "Read,Grep,Glob,Bash",
+         "--allowedTools", ",".join(tools), "--strict-mcp-config",
+         "--disable-slash-commands", "--output-format", "json"],
+        capture_output=True, text=True, timeout=3600, env=env,
+        cwd=worktree, stdin=subprocess.DEVNULL)
+    try:
+        text = json.loads(result.stdout).get("result", "")
+    except ValueError:
+        return {"error": f"verifier failed: {result.stderr[-300:]}"}
+    issues = parse_proposals(text, len(findings))
+    if issues is None:
+        return {"error": "verifier reply is not a valid issue list",
+                "reply": text[-2000:]}
+    return {"issues": issues}
+
+
+def adjudicate(unknowns: list, cases: list, repos: dict, out: Path,
+               worktrees_dir: Path, history: Optional[Path] = None,
+               jobs: int = 2, verify=verify_unknowns,
+               meta: Optional[dict] = None) -> dict:
+    """Verify each case's unknown findings and write the proposed issue
+    entries to `out` for a person to review.  It never edits the case
+    file.  Returns what it wrote."""
+    from concurrent.futures import ThreadPoolExecutor
+    by_case = defaultdict(list)
+    for u in unknowns:
+        by_case[u["case"]].append(u["finding"])
+    by_id = {c["id"]: c for c in cases}
+
+    def one(case_id):
+        case = by_id[case_id]
+        dest = worktrees_dir / f"adjudicate_{case_id}.{os.getpid()}"
+        _git(repos[case_id], "worktree", "add", "-q", "--detach",
+             str(dest), case["sha"])
+        try:
+            return verify(case, by_case[case_id], dest, history)
+        finally:
+            _git(repos[case_id], "worktree", "remove", "--force",
+                 str(dest), check=False)
+
+    worktrees_dir.mkdir(parents=True, exist_ok=True)
+    ids = sorted(by_case)
+    with ThreadPoolExecutor(jobs) as pool:
+        results = dict(zip(ids, pool.map(one, ids)))
+    written = {**(meta or {}), "cases": {
+        case_id: {"findings": by_case[case_id], **results[case_id]}
+        for case_id in ids}}
+    out.write_text(json.dumps(written, indent=1) + "\n")
+    return written
 
 
 def _cost_cell(s: dict) -> str:
@@ -851,9 +1173,13 @@ def render(scoreds: list, judge: bool = False) -> str:
     lines.append("bugs/run: known defects found, over every review of a "
                  "case with known defects; any run: found in at least one "
                  "rep.  Bugs of another class count only in over.  "
-                 + ("Verdicts from the LLM judge." if judge else
+                 + ("Verdicts from the judge's assignment of each "
+                    "finding to one issue." if any(
+                        sc.get("assign") for sc in scoreds)
+                    else "Verdicts from the LLM judge." if judge else
                     "Verdicts from the cases' regex patterns; --judge "
-                    "asks an LLM instead."))
+                    "or --assign asks an LLM instead."))
+    lines += render_assignment(scoreds)
     for scored in scoreds:
         lines.append("")
         lines.append(f"{scored['label']}:")
@@ -877,6 +1203,42 @@ def render(scoreds: list, judge: bool = False) -> str:
                              f"{wall:>6s} {r['findings']:3d} finds  "
                              f"{bugs}{status}")
     return "\n".join(lines)
+
+
+def _per_review(count: int, reviews: int) -> str:
+    return f"{count / reviews:.2f}" if reviews else "-"
+
+
+def render_assignment(scoreds: list) -> list:
+    """The lines on findings assigned to issues: unknown and false
+    alarms per review, (defect) precision, and the marking matrix."""
+    sums = [summarize(sc, True) for sc in scoreds if sc.get("assign")]
+    sums = [s for s in sums if s.get("assigned_reviews")]
+    if not sums:
+        return []
+    lines = ["", f"{'arm':28s} {'reviews':>7s} {'unknown':>8s} "
+             f"{'false':>6s} {'precision':>10s}"]
+    for s in sums:
+        n = s["assigned_reviews"]
+        hit, marked = s["precision"]
+        lines.append(f"{s['label'][:28]:28s} {n:7d} "
+                     f"{_per_review(s['unknown'], n):>8s} "
+                     f"{_per_review(s['false_alarms'], n):>6s} "
+                     f"{f'{hit}/{marked}' if marked else '-':>10s}")
+    lines.append("unknown: findings per review that match no issue of "
+                 "the case.  false: findings per review on a not-real "
+                 "issue.  precision: (defect) findings on a defect, over "
+                 "(defect) findings on any issue.")
+    classes = list(ISSUE_CLASSES) + ["unknown"]
+    for s in sums:
+        lines += ["", f"{s['label']}: issue class by marker"]
+        lines.append(f"  {'':9s}" + "".join(f"{m:>11s}" for m in MARKERS))
+        for kind in classes:
+            row = s["matrix"].get(kind)
+            if row:
+                lines.append(f"  {kind:9s}" + "".join(
+                    f"{row.get(m, 0):11d}" for m in MARKERS))
+    return lines
 
 
 def _mark(verdict: dict, judge: bool) -> str:
