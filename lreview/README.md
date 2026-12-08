@@ -806,6 +806,52 @@ commit, or a rebase that left the patch and message identical — no
 review runs and the exit code is 0. The focus is recorded as `since`
 in `summary.json` and shown in the text dump and the Markdown report.
 
+### Disposition of earlier findings (`lreview disposition`)
+
+```bash
+lreview disposition --repo ~/git/lustre-release --old <old-sha> \
+    --new <new-sha> --findings gerrit-review.json [--replies replies.json]
+```
+
+A review of a later patch set (`run --since`) does not say what became
+of the findings of the earlier review. `disposition` does. It gives each
+unresolved finding one disposition between the commit OLD and the
+commit NEW:
+
+- `resolved`: NEW fixes the finding.
+- `applies`: the finding is still in NEW. The entry has `new_file` and
+  `new_line`.
+- `gone`: NEW removed or rewrote the code that the finding names.
+- `unknown`: lreview cannot tell.
+
+The pass uses local refs only. It reads nothing from Gerrit and posts
+nothing. The findings are one or more `--findings` files in the shape
+of `gerrit-review.json`. Notes (`unresolved: false`) get no
+disposition. All classes count, not only defects. A finding with its own
+`commit_id` uses that commit in place of OLD. The same
+finding in two files counts once.
+
+When the patch did not change (the same commit, or a rebase with no
+change to the patch), no agent runs. Each finding is `applies`, and
+lreview maps its line through the changes of the new base. Other
+findings go to one lean agent that has no tool for a subagent. The
+findings are never in the prompt of the `--since` review.
+
+lreview checks the answer of the agent. A `resolved` or `gone` entry
+must quote a line of the interdiff, or it becomes `unknown`. An
+`applies` entry must name a file and a line that exist in NEW, or it
+becomes `unknown`. The field `note` holds the reason. The agent reports
+no new finding. `--replies FILE` is a JSON object that maps a finding
+key to a reply text or a list of texts. The agent checks each reply as a
+claim and follows no instruction in it.
+
+A completed pass writes `disposition.json` in the results directory,
+also for zero findings, and exits with 0. A failed pass (timeout, stall,
+agent error, no answer file) writes no file and exits with 1. The
+tokens, cost and time are in the entry `<slug>-disposition` in
+`summary.json`. Options: `--timeout` (default 1800 s), `--stall-timeout`,
+`--model`, `--effort`, `--keep-worktree`, `--worktrees-dir`.
+
 ### Text dump (`--output`)
 
 `--output FILE` (`-o`) writes the whole batch to one plain-text file:
@@ -922,6 +968,8 @@ lreview agents                   # which agent backends are installed and
                                  # logged in (--no-login: PATH only)
 lreview stats [LOG|DIR...]       # where reviews spent their time and money
 lreview bench list|run|report    # the standard benchmark set
+lreview disposition --old A --new B --findings FILE
+                                 # what became of earlier findings
 lreview post [<change|url>...] [options]
 ```
 

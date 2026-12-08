@@ -209,6 +209,11 @@ lreview chat 64086                   # continue an earlier review's conversation
 lreview run --repo ~/tree --last 3   # Review the newest 3 local commits
 ```
 
+`lreview disposition --repo R --old OLD --new NEW --findings FILE` gives
+each earlier finding one disposition (resolved, applies, gone, unknown)
+between two local commits. It writes `disposition.json` and posts
+nothing. See `lreview/README.md`.
+
 `--mode light` runs the bundled single-pass light review instead of
 the review-core deep dive (much cheaper; artifacts `-light`-suffixed
 so the modes never overwrite each other).
