@@ -120,6 +120,23 @@
       "config": "opus-5.5 (medium effort), lean, preload; 2026-10-09"
      },
      "difficulty": "easy"
+    },
+    {
+     "id": "per-rpc-deadline-node-alloc",
+     "summary": "ptlrpc_update_export_timer() calls obd_export_timed_init() (OBD_ALLOC of an rb_node_exp_deadline) on every incoming RPC before checking whether the export is timed or the renewal is under 1 s, then frees it on those early-exit paths. The node is needed only when obd_export_timed_add() creates a new rbtree node. Extra alloc/free per RPC is a performance cost, not a failure.",
+     "locations": [
+      "lustre/ptlrpc/service.c:ptlrpc_update_export_timer"
+     ],
+     "match": [
+      [
+       "(allocat\\w*|deadline node)",
+       "every RPC",
+       "(not timed|non-timed)"
+      ]
+     ],
+     "source": "verified-finding",
+     "class": "minor",
+     "note": "Raised as (minor) by 2 review(s) in recorded bench arms; a code check at the case commit on 2026-12-08 found it real, with no reachable failure."
     }
    ],
    "notes": "Two later commits (0498ab0fd6, 0a5ee1a2a2) also change the timeout formula; they are design changes, not counted.",
@@ -159,6 +176,21 @@
       "config": "opus-5.5 (medium effort), lean, preload; 2026-10-09"
      },
      "difficulty": "easy"
+    },
+    {
+     "id": "dead-exclude-hash-field",
+     "summary": "The change replaces the rhashtable with lmv_qos_exclude_list and removes every init/insert/lookup/destroy of lmv_qos_exclude_hash, but leaves the struct rhashtable field in struct lmv_obd. Dead field, wasted space; no failure because nothing touches it.",
+     "locations": [
+      "lustre/include/obd.h:struct lmv_obd"
+     ],
+     "match": [
+      [
+       "lmv_qos_exclude_hash"
+      ]
+     ],
+     "source": "verified-finding",
+     "class": "minor",
+     "note": "Raised as (minor) by 6 review(s) in recorded bench arms; a code check at the case commit on 2026-12-08 found it real, with no reachable failure."
     }
    ],
    "notes": "",
@@ -386,6 +418,22 @@
       "config": "opus-5.5 (medium effort), lean, preload; 2026-10-09"
      },
      "difficulty": "easy"
+    },
+    {
+     "id": "unused-nodemap-field",
+     "summary": "The change adds 'struct lu_nodemap *nodemap' to struct lquota_thread_info but never sets or reads it; the nodemap is passed as a function argument instead. Dead field, also off the qti_ naming convention.",
+     "locations": [
+      "lustre/quota/lquota_internal.h:struct lquota_thread_info"
+     ],
+     "match": [
+      [
+       "field",
+       "(unused|never set|no caller reads|no function uses)"
+      ]
+     ],
+     "source": "verified-finding",
+     "class": "minor",
+     "note": "Raised as (minor) by 4 review(s) in recorded bench arms; a code check at the case commit on 2026-12-08 found it real, with no reachable failure."
     }
    ],
    "notes": "",
@@ -425,6 +473,40 @@
       "config": "opus-5.5 (medium effort), lean, preload; 2026-10-09"
      },
      "difficulty": "easy"
+    },
+    {
+     "id": "netdel-parse-failure-returns-success",
+     "summary": "In mgs_build_nidlists() a NETDEL request whose net string libcfs_str2net() cannot parse is logged at D_MGS and returns 0, after mgs_nidtbl_write() already bumped mn_version. The delete is reported as success, the net stays in the nidtable, and IR clients are woken for an unchanged table. The sender builds the string with libcfs_net2str_r(), which round-trips for known LNDs, so this needs an unknown LND ('<%u:%u>' form) or a malformed peer request.",
+     "locations": [
+      "lustre/mgs/mgs_nids.c:mgs_build_nidlists",
+      "lustre/mgs/mgs_nids.c:mgs_nidtbl_write"
+     ],
+     "match": [
+      [
+       "fail\\w*\\s+returns 0",
+       "mn_version"
+      ]
+     ],
+     "source": "verified-finding",
+     "class": "minor",
+     "note": "Raised as (minor) by 2 review(s) in recorded bench arms; a code check at the case commit on 2026-12-08 found it real, with no reachable failure."
+    },
+    {
+     "id": "netdel-token-no-wirecheck",
+     "summary": "NETDEL_TOKEN ('#') is a new on-wire marker in the mti_nidlist payload sent by MGC and parsed by MGS, but unlike the adjacent NIDLIST_* values it has no CHECK_CVALUE in wirecheck.c or BUILD_BUG_ON in the two wiretest.c copies. Nothing breaks today; a later change to the value would silently break interop.",
+     "locations": [
+      "lustre/include/uapi/linux/lustre/lustre_idl.h:NETDEL_TOKEN",
+      "lustre/utils/wirecheck.c"
+     ],
+     "match": [
+      [
+       "NETDEL_TOKEN",
+       "wirecheck|CHECK_CVALUE"
+      ]
+     ],
+     "source": "verified-finding",
+     "class": "minor",
+     "note": "Raised as (minor) by 2 review(s) in recorded bench arms; a code check at the case commit on 2026-12-08 found it real, with no reachable failure."
     }
    ],
    "notes": "",
@@ -464,6 +546,22 @@
       "config": "opus-5.5 (medium effort), lean, preload; 2026-10-09"
      },
      "difficulty": "hard"
+    },
+    {
+     "id": "unused-io-prio-sync-levels",
+     "summary": "enum cl_io_priority adds IO_PRIO_SOFT_SYNC and IO_PRIO_HARD_SYNC with comments promising OBD_BRW_SOFT_SYNC / synchronous OST commit, but no caller passes them and no code implements that behaviour; cl_io_high_prio() would treat them as plain urgent. Dead values today; a later caller would get the wrong semantics.",
+     "locations": [
+      "lustre/include/cl_object.h:enum cl_io_priority"
+     ],
+     "match": [
+      [
+       "IO_PRIO_SOFT_SYNC",
+       "IO_PRIO_HARD_SYNC"
+      ]
+     ],
+     "source": "verified-finding",
+     "class": "minor",
+     "note": "Raised as (minor) by 2 review(s) in recorded bench arms; a code check at the case commit on 2026-12-08 found it real, with no reachable failure."
     }
    ],
    "notes": "A second later fix (39a24e8028, osc shrinker NULL deref) names this change too, but mostly reorders teardown that predates it; not counted.",
@@ -524,6 +622,24 @@
       "config": "opus-5.5 (medium effort), lean, preload; 2026-10-09"
      },
      "difficulty": "hard"
+    },
+    {
+     "id": "ipaddr-set-not-used",
+     "fix_sha": "8125ce5f4e519f404aea69f9aa7e5b70cbefec81",
+     "fix_subject": "LU-16518 socklnd: remove unused variable",
+     "summary": "ksocknal_startup() declares __u32 ipaddr and assigns sa->sin_addr.s_addr to it, but never reads it: dead code left from development. No runtime effect; it triggers -Wunused-but-set-variable, which the kernel build disables by default, so no build failure.",
+     "locations": [
+      "lnet/klnds/socklnd/socklnd.c:ksocknal_startup"
+     ],
+     "match": [
+      [
+       "ipaddr",
+       "never read|never used|dead|unused"
+      ]
+     ],
+     "source": "verified-finding",
+     "class": "minor",
+     "note": "Raised as (minor) by 2 review(s) in recorded bench arms; a code check at the case commit on 2026-12-08 found it real, with no reachable failure."
     }
    ],
    "notes": "",
@@ -606,6 +722,7 @@
      ],
      "source": "verified-finding",
      "severity": "low",
+     "class": "minor",
      "note": "No later fix; confirmed by a high-effort verifier reading the code and later history.",
      "calibration": {
       "found": 2,
@@ -632,6 +749,7 @@
      ],
      "source": "verified-finding",
      "severity": "low",
+     "class": "minor",
      "note": "No later fix; confirmed by a high-effort verifier reading the code and later history.",
      "calibration": {
       "found": 2,
@@ -797,6 +915,38 @@
       "config": "opus-5.5 (medium effort), lean, preload; 2026-10-09"
      },
      "difficulty": "hard"
+    },
+    {
+     "id": "no-interfaces-returns-success",
+     "summary": "rc starts at 0 and the per-NI loop does 'continue' when a local NI has no 'interfaces' key, so a net whose NIs all lack interfaces returns success and configures nothing. The old code still called lustre_lnet_config_ni() once, which returned MISSING_PARAM/BAD_PARAM (or, for GNILND and ip2net, configured the net). The only behavioural loss is GNI/ip2net nets without interfaces on the --old-api import path, which needs gnilnd plus a kernel without LNet netlink: not reachable in practice today.",
+     "locations": [
+      "lnet/utils/lnetconfig/liblnetconfig.c:handle_yaml_config_ni"
+     ],
+     "match": [
+      [
+       "interfaces",
+       "rc (starts at |= ?)0"
+      ]
+     ],
+     "source": "verified-finding",
+     "class": "minor",
+     "note": "Raised as (minor) by 2 review(s) in recorded bench arms; a code check at the case commit on 2026-12-08 found it real, with no reachable failure."
+    },
+    {
+     "id": "test-cpt1-single-cpt-node",
+     "summary": "sanity-lnet test_170 imports a net with CPT \"[1]\" on the second NI and diffs the export against CPT:\"[0]\"/CPT:\"[1]\" without checking the CPT count. load_lnet() forces cpu_npartitions=2 only for 1 < ncpus <= 4, so on a 1-CPU node there is a single CPT; the kernel treats ncpts == LNET_CPT_NUMBER as 'all CPTs' and the export diff fails. Test-only, and 1-CPU test nodes are rare.",
+     "locations": [
+      "lustre/tests/sanity-lnet.sh:test_170"
+     ],
+     "match": [
+      [
+       "CPT \"?\\[1\\]",
+       "skip"
+      ]
+     ],
+     "source": "verified-finding",
+     "class": "minor",
+     "note": "Raised as (minor) by 2 review(s) in recorded bench arms; a code check at the case commit on 2026-12-08 found it real, with no reachable failure."
     }
    ],
    "notes": "",
@@ -1021,8 +1171,14 @@
      ],
      "match": [
       [
-       "mdt_check_resource_ids|resource.?id",
-       "init_ucred|ucred|identity|order|before"
+       "mdt_getxattr|mdt_xattr",
+       "mdt_check_resource_ids|resource.?id|ID check",
+       "init_ucred|exit_ucred|identity|order|before"
+      ],
+      [
+       "mdt_xattr|mdt_getxattr",
+       "mdt_init_ucred",
+       "mdt_exit_ucred"
       ]
      ],
      "calibration": {
@@ -1400,6 +1556,22 @@
       "config": "opus-5.5 (medium effort), lean, preload; 2026-10-09"
      },
      "difficulty": "hard"
+    },
+    {
+     "id": "sepol-old-writer-locked-only",
+     "summary": "The include-move patch also wraps sptlrpc_sepol_update() in sepol_seq_write_old() with with_imp_locked(), while the current-magic writer ldebugfs_sptlrpc_sepol_seq_write() still uses cli->cl_import unlocked. The inconsistency is real but has no runtime effect: sepol_seq_write_old() is under '#if LUSTRE_VERSION_CODE < OBD_OCD_VERSION(2, 16, 53, 0)' and the tree is 2.16.58, so the changed code is compiled out; the unlocked current writer predates the patch.",
+     "locations": [
+      "lustre/ptlrpc/sec_lproc.c:sepol_seq_write_old",
+      "lustre/ptlrpc/sec_lproc.c:ldebugfs_sptlrpc_sepol_seq_write"
+     ],
+     "match": [
+      [
+       "with_imp_locked"
+      ]
+     ],
+     "source": "verified-finding",
+     "class": "minor",
+     "note": "Raised as (minor) by 3 review(s) in recorded bench arms; a code check at the case commit on 2026-12-08 found it real, with no reachable failure."
     }
    ],
    "sets": [
@@ -1649,6 +1821,24 @@
       "config": "opus-5.5 (medium effort), lean, preload; 2026-10-09"
      },
      "difficulty": "easy"
+    },
+    {
+     "id": "netmask-u8-gt-999-dead",
+     "fix_sha": "6fdb04e86a02a789785c59606e38c2ff9d4358c7",
+     "fix_subject": "LU-18571 nodemap: fix coverity issues in range_create()",
+     "summary": "range_create() takes 'u8 netmask' and guards the prefix string build with 'if (netmask > 999)', which is always false. No reachable failure: a u8 prints as at most 3 digits, so the '/<prefix>' fits in the +4 bytes, and cfs_parse_nidlist() still rejects prefixes too long for the address type.",
+     "locations": [
+      "lustre/ptlrpc/nodemap_range.c:range_create"
+     ],
+     "match": [
+      [
+       "netmask",
+       "\\bu8\\b"
+      ]
+     ],
+     "source": "verified-finding",
+     "class": "minor",
+     "note": "Raised as (minor) by 2 review(s) in recorded bench arms; a code check at the case commit on 2026-12-08 found it real, with no reachable failure."
     }
    ],
    "sets": [
@@ -1700,6 +1890,38 @@
       "config": "opus-5.5 (medium effort), lean, preload; 2026-10-09"
      },
      "difficulty": "hard"
+    },
+    {
+     "id": "stale-tag-first-component",
+     "summary": "print_checksums() decides the '(stale)' label by walking to the FIRST layout component whose mirror id matches and breaking there, without checking that the component's extent covers the chunk [pos, pos+len). For a PFL mirror whose components differ in LCME_FL_STALE, the label is wrong on some chunk lines. It only changes printed text on the --only/verbose path; the return code does not depend on it.",
+     "locations": [
+      "lustre/utils/lfs.c:print_checksums"
+     ],
+     "match": [
+      [
+       "\\(stale\\)",
+       "first (layout )?component with (this|that) mirror"
+      ]
+     ],
+     "source": "verified-finding",
+     "class": "minor",
+     "note": "Raised as (minor) by 2 review(s) in recorded bench arms; a code check at the case commit on 2026-12-08 found it real, with no reachable failure."
+    },
+    {
+     "id": "size-zero-skips-stale-check",
+     "summary": "lfs_mirror_verify_file() returns 0 for st_size == 0 before it reaches the new print_stale_mirrors()/-ESTALE check, so a zero-size mirrored file with stale components (for example after truncate to 0) still verifies as success. This is a gap in the new feature, not a new failure: the old code also returned 0 here, and there is no data to differ.",
+     "locations": [
+      "lustre/utils/lfs.c:lfs_mirror_verify_file"
+     ],
+     "match": [
+      [
+       "zero-length file|size ?== ?0",
+       "stale"
+      ]
+     ],
+     "source": "verified-finding",
+     "class": "minor",
+     "note": "Raised as (minor) by 2 review(s) in recorded bench arms; a code check at the case commit on 2026-12-08 found it real, with no reachable failure."
     }
    ],
    "sets": [
@@ -1876,6 +2098,22 @@
       "config": "opus-5.5 (medium effort), lean, preload; 2026-10-09"
      },
      "difficulty": "medium"
+    },
+    {
+     "id": "stray-demote-prototype",
+     "summary": "ldlm_internal.h declares ldlm_lock_lru_demote_to_normal_nolock(), but the change adds no definition and no caller. Nothing fails today; a future caller would compile and then fail at link/modpost time.",
+     "locations": [
+      "lustre/ldlm/ldlm_internal.h:ldlm_lock_lru_demote_to_normal_nolock"
+     ],
+     "match": [
+      [
+       "^\\[[^\\]]*ldlm_internal\\.h",
+       "demote_to_normal_nolock"
+      ]
+     ],
+     "source": "verified-finding",
+     "class": "minor",
+     "note": "Raised as (minor) by 4 review(s) in recorded bench arms; a code check at the case commit on 2026-12-08 found it real, with no reachable failure."
     }
    ],
    "sets": [
@@ -1925,6 +2163,23 @@
       "config": "opus-5.5 (medium effort), lean, preload; 2026-10-09"
      },
      "difficulty": "easy"
+    },
+    {
+     "id": "mirror-count-off-by-one",
+     "fix_sha": "bc6d9188857374de518decb1abe6557a86384182",
+     "fix_subject": "LU-18770 lfs: mirror extend '-N=' get correct mirror number",
+     "summary": "lfs_setstripe_internal() -N=TOTAL treats lov_comp_md_v1.lcm_mirror_count as the number of mirrors, but the field stores mirrors minus one. Both the subtraction and the warning are off by one: 'lfs mirror extend -N=2 f' on a non-mirrored file (lcm_mirror_count 0) adds 2 mirrors, giving 3, and on a 2-mirror file -N=2 adds one more instead of being a no-op. The reviews flagged only the warning text, as (minor); the same root cause makes the computed count wrong, a reachable defect.",
+     "locations": [
+      "lustre/utils/lfs.c:lfs_setstripe_internal"
+     ],
+     "match": [
+      [
+       "lcm_mirror_count",
+       "minus|one (fewer|below|less)|\\+ ?1|off.by.one|extra mirror"
+      ]
+     ],
+     "source": "verified-finding",
+     "note": "Marked (minor) by 2 reviews in recorded bench arms; a code check on 2026-12-08 found the same root cause makes the computed mirror count wrong. Fixed later by the commit above."
     }
    ],
    "sets": [
@@ -1969,6 +2224,21 @@
       "config": "opus-5.5 (medium effort), lean, preload; 2026-11-18"
      },
      "difficulty": "easy"
+    },
+    {
+     "id": "cl-ocd-update-active-only",
+     "summary": "ll_upcall_notify() now calls cl_ocd_update() only for OBD_NOTIFY_ACTIVE from an OSC; before, it ran for every OSC event (OCD, ACTIVE, INACTIVE, ACTIVATE, DEACTIVATE). No reachable failure: every successful (re)connect raises IMP_EVENT_OCD and then IMP_EVENT_ACTIVE (ptlrpc_activate_import), so lco_flags and the EA size are still updated from the new connect data; the dropped events carry no new connect data. It is an undocumented behavior change that could matter if event order changes.",
+     "locations": [
+      "lustre/llite/llite_lib.c:ll_upcall_notify"
+     ],
+     "match": [
+      [
+       "cl_ocd_update"
+      ]
+     ],
+     "source": "verified-finding",
+     "class": "minor",
+     "note": "Raised as (minor) by 3 review(s) in recorded bench arms; a code check at the case commit on 2026-12-08 found it real, with no reachable failure."
     }
    ],
    "notes": "Found by a survey of master commits whose Fixes: trailer names a change that aireview reviewed. aireview reviewed the change and did not flag it. sonnet (high effort), lean, preload on 2026-11-18 found: upcall-clear-after-disconnect 2/2.",
@@ -2120,6 +2390,55 @@
       "config": "opus-5.5 (medium effort), lean, preload; 2026-11-18"
      },
      "difficulty": "hard"
+    },
+    {
+     "id": "mdc-io-init-dead-is-err",
+     "summary": "mdc_io_init() adds an IS_ERR(osc) check on the result of cl2osc(obj). cl2osc() is container_of_safe(), which returns an ERR_PTR only when obj itself is an ERR_PTR, and cl_io_init() never passes one, so the branch is dead code. osc_io_init() makes the same call without the check; no failure is reachable.",
+     "locations": [
+      "lustre/mdc/mdc_dev.c:mdc_io_init"
+     ],
+     "match": [
+      [
+       "IS_ERR",
+       "cl2osc"
+      ]
+     ],
+     "source": "verified-finding",
+     "class": "minor",
+     "note": "Raised as (minor) by 3 review(s) in recorded bench arms; a code check at the case commit on 2026-12-08 found it real, with no reachable failure."
+    },
+    {
+     "id": "dio-submit-null-import-skips-reject",
+     "summary": "osc_dio_submit() rejects a P2P page only when cl_import is non-NULL and not P2P-capable, while osc_io_init()/mdc_io_init() treat a NULL cl_import as not capable. The two checks disagree, but a NULL cl_import during an active DIO needs client_obd cleanup racing the I/O, and io_init already clears ITER_ALLOW_P2PDMA for a NULL import, so no failure is reachable today.",
+     "locations": [
+      "lustre/osc/osc_io.c:osc_dio_submit"
+     ],
+     "match": [
+      [
+       "NULL\\s*`?cl_import",
+       "osc_io_init|io_init\\(\\)|treat"
+      ]
+     ],
+     "source": "verified-finding",
+     "class": "minor",
+     "note": "Raised as (minor) by 2 review(s) in recorded bench arms; a code check at the case commit on 2026-12-08 found it real, with no reachable failure."
+    },
+    {
+     "id": "dio-submit-checks-only-first-page",
+     "summary": "The new P2P fast-fail in osc_dio_submit() (like the existing OBD_BRW_RDMA_ONLY test) inspects only cdp_pages[0]; a pin that puts a host page first and a P2P page later would pass the check. The check is only a last resort: P2P pages are extracted only when io_init found every import capable, so a mixed pin reaches an incapable import only if the import reconnects mid-I/O and the user buffer mixes host and P2P memory in one segment.",
+     "locations": [
+      "lustre/osc/osc_io.c:osc_dio_submit"
+     ],
+     "match": [
+      [
+       "cdp_pages\\[0\\]|page 0",
+       "P2P",
+       "later"
+      ]
+     ],
+     "source": "verified-finding",
+     "class": "minor",
+     "note": "Raised as (minor) by 2 review(s) in recorded bench arms; a code check at the case commit on 2026-12-08 found it real, with no reachable failure."
     }
    ],
    "notes": "Found by a survey of master commits whose Fixes: trailer names a change that aireview reviewed. aireview flagged it (PS20 and merged PS29, osc_io.c:1514); the author fixed it in a follow-up. sonnet (high effort), lean, preload on 2026-11-18 found: p2p-decided-per-chunk 2/2.",
@@ -2165,6 +2484,23 @@
       "config": "opus-5.5 (medium effort), lean, preload; 2026-11-18"
      },
      "difficulty": "hard"
+    },
+    {
+     "id": "test-66a-passes-without-thp",
+     "summary": "sanity-sec test_66a sets transparent_hugepage to 'always' only if the sysfs file is writable; otherwise it runs and passes without a huge-page buffer, so it does not exercise the folio-offset IV path that the fix targets (the commit's own table shows no corruption with THP=never). Test-coverage gap, not a code failure.",
+     "locations": [
+      "lustre/tests/sanity-sec.sh:test_66a"
+     ],
+     "match": [
+      [
+       "(not writable|missing or not writable)",
+       "huge page|transparent huge|thp",
+       "(pass|skip)"
+      ]
+     ],
+     "source": "verified-finding",
+     "class": "minor",
+     "note": "Raised as (minor) by 2 review(s) in recorded bench arms; a code check at the case commit on 2026-12-08 found it real, with no reachable failure."
     }
    ],
    "notes": "Found by a survey of master commits whose Fixes: trailer names a change that aireview reviewed. aireview did not flag it. sonnet (high effort), lean, preload on 2026-11-18 found: fallback-macro-drops-index 0/2.",
@@ -2225,6 +2561,7 @@
    "bugs": [
     {
      "id": "failure-domain-unlocked-read",
+     "class": "minor",
      "fix_sha": "76b710dde69b14f6b4c4cc7994eb4ca40c2f5dcb",
      "fix_subject": "LU-17000 ofd: Fix data race when accessing ofd_failure_domain",
      "summary": "ofd_statfs() copies ofd->ofd_failure_domain into os_failure_domain without ofd_flags_lock, while failure_domain_store() writes it under that lock (Coverity CID 506107 data race).",
@@ -2244,6 +2581,24 @@
       "config": "opus-5.5 (medium effort), lean, preload; 2026-11-18"
      },
      "difficulty": "easy"
+    },
+    {
+     "id": "lfs-df-summary-domain-zero",
+     "summary": "With --output=...,domain and headers on, the filesystem_summary: row goes through showdf() with the 'sum' statfs, whose os_failure_domain is never set, so it prints domain 0 as if it were a real domain (MDT rows also print 0). Output/UI issue only; no failure.",
+     "locations": [
+      "lustre/utils/lfs.c:showdf",
+      "lustre/utils/lfs.c:mntdf"
+     ],
+     "match": [
+      [
+       "summary",
+       "domain",
+       "\\b0\\b|`0`"
+      ]
+     ],
+     "source": "verified-finding",
+     "class": "minor",
+     "note": "Raised as (minor) by 2 review(s) in recorded bench arms; a code check at the case commit on 2026-12-08 found it real, with no reachable failure."
     }
    ],
    "notes": "Found by a survey of master commits whose Fixes: trailer names a change that aireview reviewed. aireview did not flag it. Low severity; tests whether the reviewer reports a lock-discipline race. sonnet (high effort), lean, preload on 2026-11-18 found: failure-domain-unlocked-read 0/2.",
@@ -2323,6 +2678,38 @@
       "config": "opus-5.5 (medium effort), lean, preload; 2026-11-18"
      },
      "difficulty": "easy"
+    },
+    {
+     "id": "dead-lgh-hdr-null-check",
+     "summary": "llog_cat_new_log() adds 'if (loghandle->lgh_hdr)' before setting llh_cat_idx, but llog_init_handle() just succeeded, and it always leaves lgh_hdr set on success (it frees and clears it only on error). The check is dead, and out_destroy still dereferences lgh_hdr unguarded, so the code is inconsistent but cannot fail.",
+     "locations": [
+      "lustre/obdclass/llog_cat_server.c:llog_cat_new_log"
+     ],
+     "match": [
+      [
+       "lgh_hdr",
+       "NULL"
+      ]
+     ],
+     "source": "verified-finding",
+     "class": "minor",
+     "note": "Raised as (minor) by 4 review(s) in recorded bench arms; a code check at the case commit on 2026-12-08 found it real, with no reachable failure."
+    },
+    {
+     "id": "dead-dt-err-guard",
+     "summary": "The out: label of llog_cat_new_log() now calls dt_trans_stop() only if !IS_ERR_OR_NULL(dt), but whenever handle is set, dt came from the first lu2dt_dev() call that was already IS_ERR-checked; the second lu2dt_dev() failure goes to out_destroy, which still calls dt_trans_stop() unguarded. lu2dt_dev() LASSERTs on its argument and cannot return an ERR_PTR here, so both guards are dead and inconsistent, with no reachable failure.",
+     "locations": [
+      "lustre/obdclass/llog_cat_server.c:llog_cat_new_log"
+     ],
+     "match": [
+      [
+       "ERR_PTR(\\(\\))?\\W*(dereference of\\W*)?`?dt\\b",
+       "dt_trans_stop"
+      ]
+     ],
+     "source": "verified-finding",
+     "class": "minor",
+     "note": "Raised as (minor) by 4 review(s) in recorded bench arms; a code check at the case commit on 2026-12-08 found it real, with no reachable failure."
     }
    ],
    "notes": "Found by a survey of master commits whose Fixes: trailer names a change that aireview reviewed. aireview said the move was build-safe for client-only configs (PS26). Large (about 2000 lines, mostly moved code): cost case. sonnet (high effort), lean, preload on 2026-11-18 found: skip-plain-server-only 2/2.",
