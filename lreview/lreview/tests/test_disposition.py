@@ -245,6 +245,21 @@ class TestAgentPass:
         (item,) = _result(tmp_path)["findings"]
         assert item["disposition"] == "unknown"
 
+    def test_agent_runs_with_the_allowlist(self, repo, tmp_path,
+                                           monkeypatch):
+        _, agent, _, _ = self._run(repo, tmp_path, monkeypatch,
+                                   {"findings": []})
+        call = agent.calls[0]
+        cmd = call["cmd"]
+        assert "--dangerously-skip-permissions" not in cmd
+        assert cmd[cmd.index("--permission-mode") + 1] == "dontAsk"
+        rules = cmd[cmd.index("--allowedTools") + 1].split(",")
+        root = f"/{Path(call['cwd']).resolve()}"
+        assert f"Edit({root}/{d.RESULT_NAME})" in rules
+        assert f"Read({root}/**)" in rules
+        assert all(r.startswith(("Read(", "Edit(", "Bash(git "))
+                   for r in rules)
+
     def test_large_prompt_is_not_an_argument(self, repo, tmp_path,
                                              monkeypatch):
         spec = _spec(_finding(message="(defect) " + "x" * 200_000))

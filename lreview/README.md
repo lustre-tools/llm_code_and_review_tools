@@ -837,8 +837,14 @@ lreview maps its line through the changes of the new base. Other
 findings go to one lean agent that has no tool for a subagent. The
 findings are never in the prompt of the `--since` review.
 
+Finding text and replies can come from any commenter, so the agent
+runs with a tool allowlist. It can read files in its worktree, write
+`disposition.json`, and run `git diff`, `range-diff`, `show`, `log`,
+`grep`, `blame` and `cat-file`. Claude Code refuses all other tool
+calls.
+
 lreview checks the answer of the agent. A `resolved` or `gone` entry
-must quote a line of the interdiff, or it becomes `unknown`. An
+must quote a changed line of the interdiff, or it becomes `unknown`. An
 `applies` entry must name a file and a line that exist in NEW, or it
 becomes `unknown`. The field `note` holds the reason. The agent reports
 no new finding. `--replies FILE` is a JSON object that maps a finding

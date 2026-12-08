@@ -37,6 +37,19 @@ GERRIT_FILES = ("/COMMIT_MSG", "/PATCHSET_LEVEL", "/MERGE_LIST")
 DEFAULT_TIMEOUT = 1800
 # The prompt goes in a system-prompt file: as the -p argument, a large
 # one passes Linux's 128 KiB limit for one argument.
+# The agent reads code and git history and writes one file.  Finding
+# text and replies come from any commenter, so the agent gets no other
+# shell command and no file outside its worktree.
+GIT_COMMANDS = ("diff", "range-diff", "show", "log", "grep", "blame",
+                "cat-file")
+
+
+def allowed_tools(worktree: Path) -> list[str]:
+    root = f"/{worktree.resolve()}"
+    return [f"Read({root}/**)", f"Edit({root}/{RESULT_NAME})",
+            *(f"Bash(git {c}:*)" for c in GIT_COMMANDS)]
+
+
 START_MESSAGE = ("Give the dispositions that the system prompt asks for, "
                  "and write ./disposition.json.")
 INLINE_LIMIT = 48 * 1024
@@ -452,7 +465,8 @@ def run_agent(cfg: DispositionConfig, slug: str, new: str, prompt: str,
         prompt_file = log_path.with_suffix(".prompt.md")
         prompt_file.write_text(prompt)
         cmd = agent.build_cmd(model, effort, [], START_MESSAGE, lean=True,
-                              system_file=str(prompt_file))
+                              system_file=str(prompt_file),
+                              allowed_tools=allowed_tools(worktree))
         _log(f"[{slug}] disposition started")
         start = time.monotonic()
         try:
