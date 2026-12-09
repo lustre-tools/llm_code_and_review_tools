@@ -698,6 +698,36 @@ bugs of each side.
   the cases' regex patterns; `--judge` asks Claude (sonnet) per bug and
   caches the verdicts in each rep. With `--judge`, the marker comes from
   the finding that the judge names.
+- `--assign` (on `report` and `compare`) makes one Claude (sonnet) call
+  for each review. The call assigns each finding to one issue of the
+  case, or to none. The judge does not see the markers. The verdicts
+  come from this assignment, and `report` adds these figures:
+  - `unknown`: findings per review that match no issue.
+  - `false`: findings per review on a `not-real` issue.
+  - `precision`: `(defect)` findings on a defect, over the `(defect)`
+    findings on any issue.
+  - A matrix of the issue class against the marker, for each arm.
+
+  The cache is `assign.json` in each rep. A change to a case's issue
+  list makes that case's assignments stale. The next report asks a
+  failed call again. A failed call does not count as `unknown`.
+- An issue's `class` is `defect`, `minor`, `style` or `not-real`.
+  `not-real` is the verdict on a finding that names no real problem. A
+  `not-real` issue counts in `false`, not in `over`. A defect with
+  `"preexisting": true` exists unchanged in the parent commit. The
+  review protocol puts such a bug in the overall message, so it does
+  not count in recall, `tagged` or `over`. A `(defect)` finding on it
+  counts as correct in `precision`. `truth_version` in
+  `cases.json` names the version of the issue lists. `report` prints
+  it: compare two reports only on the same version.
+- `lreview bench unknown <arm>` lists the arm's findings that match no
+  issue.
+- `lreview bench adjudicate <arm> --out FILE --repo ~/lustre-release`
+  gives the unknown findings of each case to one verifier session
+  (opus), in a checkout of the case commit. The verifier groups them into
+  issues, checks each issue in the code, and gives it a class. The
+  command writes the proposed issues to `FILE` and never edits
+  `cases.json`: a person reads the proposals and adds the entries.
 
 ## How it works
 
