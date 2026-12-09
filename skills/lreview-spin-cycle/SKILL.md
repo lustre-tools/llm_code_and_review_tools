@@ -163,8 +163,8 @@ tmp.
 
 ## Lens reviews (the default)
 
-A full-mode review is a lens review unless you pass `--no-lenses`,
-whatever the agent. On claude the reviewer starts five subagents, one
+A full-mode review is a lens review unless you pass `--no-lenses`, on
+every agent but cursor. On claude the reviewer starts five subagents, one
 per class of bug (concurrency, lifecycle, data, semantics, build), and
 verifies everything they find. On the benchmark one lens review found more known bugs than
 three plain rounds together, at about 2x the cost of a plain round
@@ -174,10 +174,11 @@ as much again and found no more; `lreview/docs/lens-review-evaluation.md`).
 So every full round of the cycle above, the second opinion included,
 is a lens review; do not add `--lenses`. Pass `--no-lenses` only when
 the user asks for a plain review. Light rounds (`--mode light`) run
-without lenses. On codex, cursor and the other backends lreview runs
-the five lenses itself, so a second-opinion round takes about as long
-as a claude lens round, longer than it used to; only claude has been
-benchmarked with lenses.
+without lenses. On codex and the other backends lreview runs the five
+lenses itself, so a second-opinion round takes about as long as a
+claude lens round, longer than it used to. A cursor round is an
+ordinary review unless you pass `--lenses`: on the bench, cursor lenses
+found no more than a second ordinary run, at 3.5x to 5x the cost.
 
 ## The comment-bloat trap
 

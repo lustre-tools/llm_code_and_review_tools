@@ -32,6 +32,7 @@ from .defaults import (
     AGY_DEFAULT_MODEL, CLAUDE_DEFAULT_MODEL, CODEX_DEFAULT_MODEL,
     CURSOR_DEFAULT_MODEL, DEFAULT_AGENT, DEFAULT_BACKPORT, DEFAULT_BENCH_JOBS,
     DEFAULT_JOBS, DEFAULT_LEAN, DEFAULT_MODE, DEFAULT_PREFIX, DEFAULT_PRELOAD,
+    AGY_LENS_EFFORT, AGY_LENS_MODEL, NO_DEFAULT_LENS_AGENTS,
     DEFAULT_RESULTS_DIRNAME, DEFAULT_STALL_RETRY, DEFAULT_STALL_TIMEOUT,
     DEFAULT_TIMEOUT, DEFAULT_WORKTREES_DIRNAME)
 from .disposition import DEFAULT_TIMEOUT as DISPOSITION_TIMEOUT
@@ -79,17 +80,20 @@ def _add_lens_options(parser) -> None:
              "lifecycle, data, semantics, build) each dig into one "
              "class of bug and write what they suspect, and the "
              "reviewer verifies every candidate. claude and agy start "
-             "them as subagents after categorising the change; for the "
-             "other agents lreview runs them, as five runs of the same "
-             "agent, before the reviewer starts. More bugs per run at "
-             "about 2x the cost on claude (lenses at medium effort); "
-             "see lreview/docs/lens-review-evaluation.md. Default: "
-             "$LREVIEW_LENSES, else on in full mode (not --github); "
-             "--no-lenses turns it off")
+             "them as subagents after categorising the change. For "
+             "codex and cursor the reviewer stops after categorising, "
+             "lreview runs the lenses as five runs of the same agent, "
+             "then resumes it; for auggie, gemini and opencode lreview "
+             "runs them before the reviewer starts. Cost on claude: "
+             "about 2x an ordinary review (lenses at medium); on "
+             "cursor 3.5x to 5x; see "
+             "lreview/docs/lens-review-evaluation.md. Default: "
+             "$LREVIEW_LENSES, else on in full mode (not --github) for "
+             "every agent but cursor; --no-lenses turns it off")
     parser.add_argument(
         "--lens-model", default=None,
         help="Model for the lenses (default the review's; agy: "
-             "inherit, flash_lite, flash, or pro; default inherit)")
+             "inherit, flash_lite, flash, or pro; default flash)")
     parser.add_argument(
         "--lens-effort", choices=list(EFFORT_LEVELS), default=None,
         help="Effort for the lenses (default: medium on claude and "
@@ -160,10 +164,11 @@ def resolve_model(agent: str, model: str = None) -> str:
 
 def lenses_on(args) -> bool:
     """--lenses or --no-lenses; without either, on for a full-mode
-    review, not for --github."""
+    review by an agent not in NO_DEFAULT_LENS_AGENTS, not for --github."""
     if args.lenses is not None:
         return args.lenses
-    return args.mode == "full" and not getattr(args, "github", None)
+    return (args.agent not in NO_DEFAULT_LENS_AGENTS
+            and args.mode == "full" and not getattr(args, "github", None))
 
 
 def check_lenses(args) -> bool:
@@ -182,6 +187,9 @@ def check_lenses(args) -> bool:
     if (args.lens_model or args.lens_effort) and not args.lenses:
         print("error: --lens-model and --lens-effort go with --lenses")
         return False
+    if args.lenses and args.agent == "agy":
+        args.effort = args.effort or AGY_LENS_EFFORT
+        args.lens_model = args.lens_model or AGY_LENS_MODEL
     return True
 
 

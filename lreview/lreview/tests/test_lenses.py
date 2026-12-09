@@ -436,8 +436,8 @@ class TestExternalLenses:
 
 
 class TestDefault:
-    """Without --lenses or --no-lenses: on for claude full-mode reviews,
-    off for everything else."""
+    """Without --lenses or --no-lenses: on for full-mode reviews by
+    every agent but cursor."""
 
     @pytest.fixture(autouse=True)
     def _no_user_settings(self, tmp_path, monkeypatch):
@@ -456,12 +456,38 @@ class TestDefault:
         assert self._settled("run", "1", "--agent", "claude") is True
         assert self._settled("bench", "run") is True
 
-    def test_on_for_every_agent(self):
+    def test_on_for_every_agent_but_cursor(self):
         from lreview.agents import AGENTS
         for agent in AGENTS:
-            assert self._settled("run", "1", "--agent", agent) is True
+            assert self._settled("run", "1", "--agent", agent) is (
+                agent != "cursor")
             assert self._settled("run", "1", "--agent", agent,
                                  "--no-lenses") is False
+
+    def test_lenses_turns_them_on_for_cursor(self):
+        assert self._settled("run", "1", "--agent", "cursor",
+                             "--lenses") is True
+        assert self._settled("bench", "run", "--agent", "cursor") is False
+
+    def _args(self, *argv):
+        from lreview.cli import build_parser, check_lenses
+        args = build_parser().parse_args(list(argv))
+        assert check_lenses(args)
+        return args
+
+    def test_agy_lens_review_defaults(self):
+        args = self._args("run", "1", "--agent", "agy")
+        assert (args.effort, args.lens_model) == ("medium", "flash")
+        args = self._args("run", "1", "--agent", "agy", "--effort", "high",
+                          "--lens-model", "inherit")
+        assert (args.effort, args.lens_model) == ("high", "inherit")
+        args = self._args("run", "1", "--agent", "agy", "--no-lenses")
+        assert (args.effort, args.lens_model) == (None, None)
+
+    def test_other_agents_keep_their_effort(self):
+        for agent in ("claude", "codex"):
+            args = self._args("run", "1", "--agent", agent)
+            assert args.effort is None and args.lens_model is None
 
     def test_off_where_lenses_do_not_apply(self):
         assert self._settled("run", "1", "--mode", "light") is False
