@@ -713,7 +713,11 @@ bugs of each side.
   failed call again. A failed call does not count as `unknown`.
 - An issue's `class` is `defect`, `minor`, `style` or `not-real`.
   `not-real` is the verdict on a finding that names no real problem. A
-  `not-real` issue counts in `false`, not in `over`. `truth_version` in
+  `not-real` issue counts in `false`, not in `over`. A defect with
+  `"preexisting": true` exists unchanged in the parent commit. The
+  review protocol puts such a bug in the overall message, so it does
+  not count in recall, `tagged` or `over`. A `(defect)` finding on it
+  counts as correct in `precision`. `truth_version` in
   `cases.json` names the version of the issue lists. `report` prints
   it: compare two reports only on the same version.
 - `lreview bench unknown <arm>` lists the arm's findings that match no
