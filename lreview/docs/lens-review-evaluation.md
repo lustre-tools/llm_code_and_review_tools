@@ -475,22 +475,29 @@ Cursor's list prices for Grok:
   to see a gain the size claude showed: "no gain detected", not "no
   gain". `--lenses` stays for a deep review of a risky change.
 
-**agy: lens reviews at medium effort with flash lenses.** One commit
+**agy:** initial tests used native `agy` subagents on one commit
 (`87fe600803`, 16 lines), neon 4. All five lens subagents ran in
-parallel and the reviewer settled every candidate. Tokens are the
-reviewer's only: agy does not report its subagents'.
+parallel and the reviewer settled every candidate. Tokens were the
+reviewer's only because agy does not report its subagents':
 
-| Arm | Wall time | Reviewer tokens | Lens candidates | Pre-existing issues |
+| Arm (native subagents) | Wall time | Reviewer tokens | Lens candidates | Pre-existing issues |
 |---|---|---|---|---|
-| `high`, `inherit` lenses (the old default) | 28m05s | 5.43M | 6 from 4 lenses | 3 |
-| `--effort medium --lens-model flash` (the default) | 11m09s | 1.27M | 2 from 2 lenses | 1 |
+| `high`, `inherit` lenses | 28m05s | 5.43M | 6 from 4 lenses | 3 |
+| `--effort medium --lens-model flash` | 11m09s | 1.27M | 2 from 2 lenses | 1 |
 | `--no-lenses`, `high` | 8m50s | 3.12M | none | none |
 | `--no-lenses --effort medium` | 3m41s | 0.83M | none | none |
 
-agy subagents take no effort of their own and only the tiers `inherit`,
-`flash_lite`, `flash` and `pro`. Running agy's lenses as lreview does
-for codex (stop, run the lenses as agy runs, resume with
-`--conversation`) would give them any model and effort; not tried.
+Because agy subagents take no effort of their own and only the tiers
+`inherit`, `flash_lite`, `flash` and `pro`, agy now runs its lenses the
+same way codex and cursor do (stop after TASK 1C, run the five lenses
+as headless agy runs with `--lens-model` and `--lens-effort` defaulting
+to `medium`, and resume the reviewer with `--conversation`). This also
+folds all five lenses' tokens into telemetry. On `lreview bench --set
+quick` (8 cases, `gemini-4-hydrogen` at `high`, regex scoring), all 8
+reviews stopped, ran all 5 lenses and resumed cleanly: 8/8 known defects
+(0/2 over-tagged) in 3.9m and 5.22M tokens/review with `medium` lenses,
+against 8/8 (0/2 over-tagged) in 2.6m and 2.34M tokens/review without
+lenses (1.5x time, 2.2x tokens).
 
 **codex** has run live once (gpt-6.2-sol, lenses at medium): the reviewer
 stopped, the lenses ran on its list and it was resumed. **auggie, gemini

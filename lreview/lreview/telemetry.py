@@ -882,8 +882,19 @@ def parse_review(path: Path) -> Telemetry:
     before = parse_log(before_path) if before_path else None
     lenses = [(p, parse_log(p)) for p in lens_paths]
     reviewer = [t for t in (before, tel) if t is not None]
-    wall = (sum(t.wall for t in reviewer)
-            + max((t.wall for _, t in lenses), default=0.0))
+    # agy's resumed --conversation result event reports cumulative usage,
+    # turns, and wall duration from the start of the conversation (already
+    # covering before-lenses and the lens pause), while step_update calls
+    # are per-invocation.
+    agy_cumulative = (tel.agent == "agy" and before is not None
+                      and bool(tel.session_id)
+                      and tel.session_id == before.session_id
+                      and bool(tel.agy_usage or tel.reported_tokens))
+    if agy_cumulative and tel.reported_seconds:
+        wall = tel.reported_seconds
+    else:
+        wall = (sum(t.wall for t in reviewer)
+                + max((t.wall for _, t in lenses), default=0.0))
 
     calls, tools, labels = [], [], []
 
@@ -911,6 +922,7 @@ def parse_review(path: Path) -> Telemetry:
              .removesuffix(".jsonl"))
 
     parts = [t for _, t in lenses] + ([before] if before else [])
+    usage_parts = [t for _, t in lenses] if agy_cumulative else parts
     tel.calls, tel.tools, tel.labels = calls, tools, labels
     starts = [t.started for t in [tel, *parts] if t.started]
     ends = [t.finished for t in [tel, *parts] if t.finished]
@@ -920,12 +932,12 @@ def parse_review(path: Path) -> Telemetry:
     for name in ("reported_cost", "reported_tokens", "reported_api_seconds",
                  "reported_turns", "thinking_tokens", "reported_output"):
         setattr(tel, name, _sum(getattr(tel, name),
-                                *(getattr(t, name) for t in parts)))
+                                *(getattr(t, name) for t in usage_parts)))
     for name in ("codex_usage", "cursor_usage", "agy_usage", "side_models"):
-        if any(getattr(t, name) for t in [tel, *parts]):
+        if any(getattr(t, name) for t in [tel, *usage_parts]):
             setattr(tel, name, _sum_dicts(
-                *(getattr(t, name) for t in [tel, *parts])))
-    tel.codex_messages += sum(t.codex_messages for t in parts)
+                *(getattr(t, name) for t in [tel, *usage_parts])))
+    tel.codex_messages += sum(t.codex_messages for t in usage_parts)
     tel.subagents += len(lenses) + sum(t.subagents for t in parts)
     tel.lens_runs = len(lenses)
     tel.part_logs = [p.name for p in
