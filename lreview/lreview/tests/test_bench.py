@@ -249,6 +249,7 @@ def test_bundled_cases_are_well_formed():
         for bug in case.get("bugs") or []:
             assert bug["summary"] and bug["match"]
             assert bug["class"] in bench.ISSUE_CLASSES
+            assert isinstance(bug.get("preexisting", False), bool)
             for patterns in bug["match"]:
                 for pattern in patterns:
                     __import__("re").compile(pattern)
@@ -613,3 +614,22 @@ def test_adjudicate_writes_proposals_and_not_the_cases(tmp_path, source):
     assert written["cases"]["c1"]["issues"][0]["id"] == "new"
     assert cases_file.read_text() == before
     assert not list((tmp_path / "wt").iterdir())
+
+
+def test_a_preexisting_defect_counts_in_precision_only(tmp_path, monkeypatch):
+    label = tmp_path / "arm"
+    _rep(label, 1, "c1", ["(defect) old bug"])
+    _rep(label, 2, "c1", ["(minor) old bug"])
+    case = _issues_case("defect")
+    case["bugs"][0]["preexisting"] = True
+    monkeypatch.setattr(bench, "llm_assign", lambda *a, **k: ["b1"])
+    scored = bench.score(label, [case], assign=True)
+    s = bench.summarize(scored, judge=True)
+    # No chance in recall or tagged, and no over-mark either way.
+    assert (s["bugs_found"], s["bug_chances"]) == (0, 0)
+    assert s["defects_found"] == 0 and s["untagged"] == []
+    assert (s["others_overmarked"], s["others_found"]) == (0, 0)
+    # A (defect) finding on it is a (defect) finding on a real defect.
+    assert s["precision"] == [1, 1]
+    text = bench.render([scored], judge=True)
+    assert "b1!" not in text and "b1~" not in text

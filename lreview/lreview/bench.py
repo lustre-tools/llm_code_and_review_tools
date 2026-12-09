@@ -569,6 +569,7 @@ def score(label_dir: Path, cases: list, judge: bool = False,
                 # tag to lose.
                 verdict = {"regex": bool(hits),
                            "class": bug.get("class", "defect"),
+                           "preexisting": bool(bug.get("preexisting")),
                            "regex_defect": any(is_defect(findings[i])
                                                for i in hits)}
                 if judge and findings is not None:
@@ -621,7 +622,11 @@ def _found(verdict: dict, judge: bool, tagged: bool = False) -> bool:
 
 
 def _expects_defect(verdict: dict) -> bool:
-    return verdict.get("class", "defect") == "defect"
+    """Whether the bug counts in recall and tagged: a defect that the
+    change brought in.  The review protocol puts a pre-existing bug in
+    the overall message, so a review may leave it out."""
+    return (verdict.get("class", "defect") == "defect"
+            and not verdict.get("preexisting"))
 
 
 def summarize(scored: dict, judge: bool = False) -> dict:
@@ -649,9 +654,11 @@ def summarize(scored: dict, judge: bool = False) -> dict:
                        if _found(v, judge) and not _found(v, judge, True)})
     # A found bug of another class that a finding marked (defect): the
     # reader acts on it, and --validate spends a VM run on it.
-    # A not-real issue counts in the false alarms, not here.
-    others = [x for x in every if not _expects_defect(x[2])
-              and x[2].get("class") != "not-real" and _found(x[2], judge)]
+    # A not-real issue counts in the false alarms, and a pre-existing
+    # defect in precision only.
+    others = [x for x in every
+              if x[2].get("class", "defect") not in ("defect", "not-real")
+              and _found(x[2], judge)]
     overmarked = sorted({f"{case}/{bug}" for case, bug, v in others
                          if _found(v, judge, True)})
     complete = [r for r in rows if r["complete"]]
@@ -1246,6 +1253,8 @@ def _mark(verdict: dict, judge: bool) -> str:
     ! a bug of another class marked (defect)."""
     if not _found(verdict, judge):
         return "-"
+    if verdict.get("preexisting"):
+        return "+"
     if _expects_defect(verdict) != _found(verdict, judge, True):
         return "~" if _expects_defect(verdict) else "!"
     return "+"
