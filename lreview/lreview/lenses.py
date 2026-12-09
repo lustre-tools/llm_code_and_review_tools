@@ -10,14 +10,14 @@ together, at the same precision (docs/lens-review-evaluation.md).
 
 On claude the lenses run as the custom agent type "lens", defined per
 review with --agents, so their model and effort are set here, apart from
-the reviewer's; agy loads the same agent from a file in the worktree.
-The other agents have no subagent lreview can define, so lreview runs
-the five lenses itself, as headless runs of the same agent.  On codex
-and cursor, which lreview can resume, the reviewer stops after TASK 1C
-and writes its list of changed functions; lreview runs the lenses with
-that list and then resumes the reviewer, the same order as on claude.
-auggie, gemini and opencode cannot be resumed by session, so their
-lenses run before the reviewer starts, without a list.
+the reviewer's.  The other agents have no subagent lreview can define
+with its own model and effort, so lreview runs the five lenses itself,
+as headless runs of the same agent.  On codex, cursor and agy, which
+lreview can resume, the reviewer stops after TASK 1C and writes its list
+of changed functions; lreview runs the lenses with that list and then
+resumes the reviewer, the same order as on claude.  auggie, gemini and
+opencode cannot be resumed by session, so their lenses run before the
+reviewer starts, without a list.
 """
 
 import json
@@ -25,16 +25,18 @@ import re
 from pathlib import Path
 from typing import Optional
 
+from .defaults import AGY_LENS_MODEL
+
 LENS_PROMPT_PATH = Path(__file__).resolve().parent / "lens.md"
 # TASK 1D says "five": keep them in step.
 LENSES = ("concurrency", "lifecycle", "data", "semantics", "build")
 LENS_AGENT = "lens"
 # The agents that start the lenses themselves, as subagents; lreview
 # runs them for every other agent (run_lenses in runner.py).
-NATIVE_LENS_AGENTS = ("claude", "agy")
+NATIVE_LENS_AGENTS = ("claude",)
 # The agents whose reviewer lreview stops after TASK 1C and resumes
 # once the lenses have run on its list (RESUME_AFTER_LENSES).
-RESUME_LENS_AGENTS = ("codex", "cursor")
+RESUME_LENS_AGENTS = ("codex", "cursor", "agy")
 # Where that reviewer writes its TASK 1C list for the lenses.
 CHANGES_NAME = "CHANGES.md"
 WAIT_LINE = "WAITING FOR LENSES"
@@ -45,12 +47,9 @@ RESUME_AFTER_LENSES = (
     "protocol, and write the output files as the first message asked.")
 # What a lens runs with: it reads code and writes its LENS file.
 LENS_TOOLS = ("Bash", "Read", "Write", "Grep", "Glob")
-# agy custom subagent frontmatter accepts only these four model tiers;
-# a specific model slug causes agy to silently ignore the agent file.
-AGY_SUBAGENT_MODELS = ("inherit", "flash_lite", "flash", "pro")
-AGY_LENS_TOOLS = ("run_command", "read_file", "write_file", "edit_file",
-                  "grep_search", "find_by_name")
-AGY_LENS_AGENT_REL = Path(".agents") / "agents" / f"{LENS_AGENT}.md"
+# What --lens-model took for agy when its lenses were subagents.  agy
+# refuses them as the model of a run, so every lens would fail.
+AGY_OLD_LENS_TIERS = ("inherit", "flash_lite", "flash", "pro")
 # Tools the reviewer needs on top of the lean set: Agent starts the
 # lenses; TodoWrite was in the measured setup.
 LENS_REVIEW_TOOLS = ("Agent", "TodoWrite")
@@ -112,52 +111,17 @@ def validate_lens_options(agent: str, mode: str,
     else None."""
     if mode != "full":
         return "--lenses needs --mode full"
-    if agent == "agy":
-        if lens_effort:
-            return ("--lens-effort does not apply to agy "
-                    "(its subagents take the review's effort)")
-        if lens_model and lens_model not in AGY_SUBAGENT_MODELS:
-            return (f"--lens-model for agy must be one of "
-                    f"{', '.join(AGY_SUBAGENT_MODELS)}, got {lens_model!r}")
+    if agent == "agy" and lens_model in AGY_OLD_LENS_TIERS:
+        return (f"--lens-model {lens_model} was an agy subagent tier; agy "
+                "lenses now take a model name from 'agy models' (default "
+                f"{AGY_LENS_MODEL})")
     return None
 
 
 def task_text(prompts_dir: Path, agent: str = "claude") -> str:
     """TASK 1D: start the lenses, then settle what they find."""
     names = ", ".join(f"`{lens}`" for lens in LENSES)
-    if agent == "agy":
-        head = f"""### TASK 1D: Specialist lenses (mandatory when the invoke_subagent tool is available)
-
-One reviewer carrying every check through every change misses bugs that a
-focused pass finds.  Do this for every change, however small: the size of
-a change says little about its bugs.  After TASK 1C, launch five specialist subagents **in a
-single message** (five `invoke_subagent` tool calls, so they run in parallel), one per
-lens: {names}.  Use `TypeName: "{LENS_AGENT}"` (when that subagent type is
-available, else `"self"`), `Workspace: "inherit"`, and a distinct `Role` per
-lens (for example `"Concurrency Lens Reviewer"`).  Each `Prompt` says:
-
-    Follow the lens instructions in your system prompt (if it has none,
-    read {LENS_PROMPT_PATH} and follow that).
-    Lens: <lens>
-    Prompt directory: {prompts_dir}
-    Commit: HEAD of the repository in <current directory>
-    Output directory: <current directory>/{LENS_OUTPUT_DIR}
-    Changed functions and CHANGE categories: <your TASK 1C list>
-
-Give both directories as absolute paths.  After launching all five
-subagents, end your turn with no further tool calls (do not call
-`schedule`, `manage_subagents`, or poll the directory, and do not start
-Task 2 while lenses are still running): the system wakes you
-automatically as each subagent finishes.  If woken up before all five
-have reported back, end your turn again with no tool calls until all five
-have completed.  Once all five have reported back, read every
-`./{LENS_OUTPUT_DIR}/LENS-*.json`.  A lens candidate is not evidence by
-itself and a lens's silence proves nothing; still do your own Task 2
-analysis.
-
-"""
-        skip_line = "\nIf the invoke_subagent tool is not available, skip this task.\n\n"
-    elif agent in RESUME_LENS_AGENTS:
+    if agent in RESUME_LENS_AGENTS:
         head = f"""### TASK 1D: Specialist lenses (lreview runs them while you wait)
 
 One reviewer carrying every check through every change misses bugs that a
@@ -272,7 +236,10 @@ def external_lens_prompt(lens: str, prompts_dir: Path, worktree: Path,
     """The whole prompt of a lens lreview runs itself: the lens agent's
     instructions, then the task the reviewer gives a lens subagent.
     changes is the reviewer's TASK 1C list; without one the lens takes
-    every function the diff touches."""
+    every function the diff touches.  The shell finds the output path:
+    lenses that typed out a long worktree path got a character wrong,
+    and their file was lost."""
+    lens_file = f"{LENS_OUTPUT_DIR}/LENS-{lens}.json"
     if changes and changes.strip():
         listed = ("Changed functions and CHANGE categories (the lead "
                   "reviewer's list):\n\n"
@@ -290,8 +257,33 @@ def external_lens_prompt(lens: str, prompts_dir: Path, worktree: Path,
     Lens: {lens}
     Prompt directory: {prompts_dir}
     Commit: HEAD of the repository in {worktree}
-    Output directory: {worktree}/{LENS_OUTPUT_DIR}
-    """ + listed)
+    Output directory: ./{LENS_OUTPUT_DIR}
+    """ + listed + f"""
+Write your LENS file from the shell with the command below, in place of
+the absolute path the instructions above ask for.  Leave the path as it
+is; do not type it out.
+
+```
+cat > "$(git rev-parse --show-toplevel)/{_repo_prefix(worktree)}{lens_file}" <<'EOF'
+<your JSON>
+EOF
+```
+
+Only if the shell refuses the command, write {worktree}/{lens_file}
+with a file tool.
+""")
+
+
+def _repo_prefix(worktree: Path) -> str:
+    """Where worktree is below its repository's top: "" at the top, else
+    "<dir>/" (an in-place review started in a subdirectory)."""
+    import subprocess
+    try:
+        return subprocess.run(
+            ["git", "-C", str(worktree), "rev-parse", "--show-prefix"],
+            capture_output=True, text=True, timeout=60).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return ""
 
 
 def commit_diff(worktree: Optional[Path]) -> Optional[str]:
@@ -323,41 +315,6 @@ def agents_json(model: Optional[str], effort: Optional[str],
     if effort:
         spec["effort"] = effort
     return json.dumps({LENS_AGENT: spec})
-
-
-def agy_lens_agent_markdown(model: Optional[str] = None,
-                            diff: Optional[str] = None) -> str:
-    """<worktree>/.agents/agents/lens.md for an agy --lenses review."""
-    tier = model or "inherit"
-    if tier not in AGY_SUBAGENT_MODELS:
-        raise ValueError(
-            f"--lens-model for agy must be one of "
-            f"{', '.join(AGY_SUBAGENT_MODELS)}, got {tier!r}")
-    tools_yaml = "\n".join(f"  - {tool}" for tool in AGY_LENS_TOOLS)
-    frontmatter = (
-        "---\n"
-        f"name: {LENS_AGENT}\n"
-        "description: Specialist lens reviewer for one Lustre commit; "
-        "follows the lens instructions in its system prompt\n"
-        "subagent: true\n"
-        "mainAgent: false\n"
-        f"model: {tier}\n"
-        "tools:\n"
-        f"{tools_yaml}\n"
-        "---\n\n"
-    )
-    return frontmatter + lens_prompt(diff)
-
-
-def write_agy_lens_agent(worktree: Path, model: Optional[str] = None,
-                         diff: Optional[str] = None) -> Path:
-    """Write <worktree>/.agents/agents/lens.md for an agy --lenses review."""
-    path = worktree / AGY_LENS_AGENT_REL
-    path.parent.mkdir(parents=True, exist_ok=True)
-    if path.is_symlink():
-        path.unlink()
-    path.write_text(agy_lens_agent_markdown(model, diff))
-    return path
 
 
 def lens_files(repo_dir: Path) -> list:
