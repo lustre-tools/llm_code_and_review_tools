@@ -80,12 +80,12 @@ def _add_lens_options(parser) -> None:
         help="Lens review (full mode): lenses (concurrency, "
              "lifecycle, data, semantics, build) dig into one "
              "class of bug each and write what they suspect, and the "
-             "reviewer verifies every candidate. claude and agy start "
-             "them as subagents after categorising the change. For "
-             "codex and cursor the reviewer stops after categorising, "
-             "lreview runs the lenses as runs of the same agent, "
-             "then resumes it; for auggie, gemini and opencode lreview "
-             "runs them before the reviewer starts. --lens-plan says "
+             "reviewer verifies every candidate. claude starts them as "
+             "subagents after categorising the change. For codex, cursor "
+             "and agy the reviewer stops after categorising, lreview "
+             "runs the lenses as runs of the same agent, then "
+             "resumes it; for auggie, gemini and opencode lreview runs "
+             "them before the reviewer starts. --lens-plan says "
              "how many reviewers carry them; see "
              "lreview/docs/lens-review-evaluation.md. Default: "
              "$LREVIEW_LENSES, else on in full mode (not --github) for "
@@ -104,12 +104,11 @@ def _add_lens_options(parser) -> None:
     parser.add_argument(
         "--lens-model", default=None,
         help="Model for the lenses (default the review's; agy: "
-             "inherit, flash_lite, flash, or pro; default flash)")
+             f"{AGY_LENS_MODEL})")
     parser.add_argument(
         "--lens-effort", choices=list(EFFORT_LEVELS), default=None,
-        help="Effort for the lenses (default: medium on claude and "
-             "codex, the agent's own elsewhere; agy lenses take the "
-             "review's)")
+        help="Effort for the lenses (default: medium on claude, codex "
+             "and agy, the agent's own elsewhere)")
 
 
 def _add_conflicts_option(parser) -> None:
@@ -217,30 +216,39 @@ def check_lenses(args) -> bool:
         print("error: --lens-model and --lens-effort go with --lenses")
         return False
     if args.lenses and args.agent == "agy":
-        args.effort = args.effort or AGY_LENS_EFFORT
+        if not _effort_in_name(resolve_model(args.agent, args.model)):
+            args.effort = args.effort or AGY_LENS_EFFORT
         args.lens_model = args.lens_model or AGY_LENS_MODEL
     return True
 
 
+def _effort_in_name(model: Optional[str]) -> bool:
+    """Whether an agy model name ends in its effort; agy refuses such a
+    name together with another --effort."""
+    return (model or "").endswith(tuple(
+        f"-{level}" for level in ("none", "minimal", "low", "medium", "high",
+                                  "xhigh", "max")))
+
+
 # The agents whose lenses run at DEFAULT_LENS_EFFORT unless
-# --lens-effort; agy's take the review's effort, and the rest have no
-# effort lreview sets.
-LENS_EFFORT_AGENTS = ("claude", "codex")
+# --lens-effort; the rest have no effort lreview sets.
+LENS_EFFORT_AGENTS = ("claude", "codex", "agy")
 
 
 def lens_effort(args):
     from .lenses import DEFAULT_LENS_EFFORT
     if args.lens_effort:
         return args.lens_effort
-    return (DEFAULT_LENS_EFFORT
-            if lenses_on(args) and args.agent in LENS_EFFORT_AGENTS
-            else None)
+    if not (lenses_on(args) and args.agent in LENS_EFFORT_AGENTS):
+        return None
+    if args.agent == "agy" and _effort_in_name(
+            args.lens_model or resolve_model(args.agent, args.model)):
+        return None
+    return DEFAULT_LENS_EFFORT
 
 
 def lens_label_args(args) -> str:
     """The lenses' model and effort, for the run's summary."""
-    if args.agent == "agy":
-        return f"{args.lens_model or 'inherit'}, plan {args.lens_plan}"
     model = args.lens_model or resolve_model(args.agent, args.model)
     return (f"{model or 'default'}, {lens_effort(args) or 'default effort'}"
             f", plan {args.lens_plan}"
