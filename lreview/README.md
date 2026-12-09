@@ -380,9 +380,10 @@ every candidate in the protocol's own Task 2/3 and reports as usual.
 Lens reviews are the default in full mode for every agent but cursor.
 `--no-lenses`, `lenses = false` in the config file or
 `LREVIEW_LENSES=0` gives an ordinary review, and `--lenses` asks for a
-lens review on cursor. claude and agy start the lenses as subagents;
-codex, cursor, auggie, gemini and opencode have no subagent lreview can
-define, so lreview runs the five lenses itself (below).
+lens review on cursor. claude starts the lenses as subagents;
+codex, cursor, agy, auggie, gemini and opencode have no subagent
+lreview can define with independent model and effort, so lreview runs
+the five lenses itself (below).
 
 How much they buy depends on the agent:
 
@@ -390,7 +391,7 @@ How much they buy depends on the agent:
 |---|---|---|
 | claude | `lreview bench`, several case sets | more known bugs in one run than two or three ordinary runs, at about 2x the cost |
 | cursor (grok-4.6) | `lreview bench`, hard set, 2 reps | no gain detected with lenses on medium (3.5x the cost); 1.5 more known bugs a pass with lenses on high, within noise (5.2x). Off by default |
-| agy (neon 4) | one 16-line commit | 28 minutes at the defaults of the time; 11 minutes with `--effort medium --lens-model flash`, now the default |
+| agy | `lreview bench`, `quick` set (`gemini-4-hydrogen` high) | 8/8 known defects in 3.9m / 5.22M tok with `medium` lenses vs 8/8 in 2.6m / 2.34M plain (1.5x time, 2.2x tokens); runs lenses externally via `--conversation` resume |
 | codex | one live run | works; no bench |
 | auggie, gemini, opencode | stub tests only | not run live |
 
@@ -422,36 +423,24 @@ and found no more. `docs/lens-review-evaluation.md` has the measurements and
   and effort (`--lens-effort`, default `medium`) are set apart from the
   reviewer's. A lean review adds the Agent tool to its tools, and an
   `--allow-tool` review adds it to the allowlist.
-- On agy, `lreview` writes `<worktree>/.agents/agents/lens.md` (with
-  `lens.md`, the inlined commit diff, and a minimal coding toolset) and
-  TASK 1D instructs `agy` to launch the five lenses in parallel with
-  `invoke_subagent` (`TypeName: "lens"`) and wait for all five to report
-  back. `--lens-model` accepts agy's subagent tiers (`inherit`,
-  `flash_lite`, `flash`, `pro`; default `flash`; `inherit` uses the
-  review's model and effort); `--lens-effort` does not apply because
-  `agy` subagents have no separate effort setting. A lens review on agy
-  runs the reviewer at `--effort medium` unless `--effort` says
-  otherwise: at neon's default high, with `inherit` lenses, one 16-line
-  commit took 28 minutes and 5.4M parent tokens. Note that `agy`'s
-  `stream-json` `result.usage` reports parent tokens only (subagent token
-  usage is not included in the stream total).
-- On codex, cursor, auggie, gemini and opencode, lreview runs the five
-  lenses itself: five headless runs of the same agent at once, in the
-  review's worktree, each given `lens.md`, the commit's diff (up to 60K
-  characters) and its lens, and each writing its
+- On codex, cursor, agy, auggie, gemini and opencode, lreview runs the
+  five lenses itself: five headless runs of the same agent at once, in
+  the review's worktree, each given `lens.md`, the commit's diff (up to
+  60K characters) and its lens, and each writing its
   `review-context/LENS-<lens>.json`.
-  - codex and cursor keep claude's order. TASK 1D has the reviewer write
-    its TASK 1C list to `review-context/CHANGES.md` and stop; lreview
-    runs the lenses with that list, then resumes the reviewer's session
-    (`codex exec resume`, cursor `--resume`) to settle what they found
-    and go on with Task 2. A reviewer that does not stop has done an
-    ordinary review, and that is what lreview reports.
+  - codex, cursor and agy keep claude's order. TASK 1D has the reviewer
+    write its TASK 1C list to `review-context/CHANGES.md` and stop;
+    lreview runs the lenses with that list, then resumes the reviewer's
+    session (`codex exec resume`, cursor `--resume`, agy
+    `--conversation`) to settle what they found and go on with Task 2. A
+    reviewer that does not stop has done an ordinary review, and that is
+    what lreview reports.
   - auggie, gemini and opencode cannot be resumed by session id, so
     their lenses run before the reviewer starts, without its list: each
     takes every function the diff touches.
 
   Their model is `--lens-model` (default the review's) and their effort
-  `--lens-effort` (default `medium` on codex, the agent's own
+  `--lens-effort` (default `medium` on codex and agy, the agent's own
   elsewhere). The lenses get at most half the review's `--timeout`; one
   that fails or runs out of time leaves no file, and the reviewer goes
   on without it, and is not run again. The logs sit beside the
