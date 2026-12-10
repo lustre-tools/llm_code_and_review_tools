@@ -295,6 +295,53 @@ class TestCodeReviewer:
         assert "test.py" in json_data["comments"]
 
     @patch("gerrit_cli.reviewer.GerritCommentsClient")
+    def test_post_review_moves_unlisted_file_to_patchset(self, mock_client_class):
+        """A merge lists only /COMMIT_MSG and /MERGE_LIST: a comment on
+        any other file goes on the patchset, or Gerrit answers 400."""
+        mock_client = MagicMock()
+        mock_client.rest.get.return_value = {
+            "/COMMIT_MSG": {}, "/MERGE_LIST": {}}
+        mock_client.rest.post.return_value = {}
+        mock_client_class.return_value = mock_client
+
+        result = CodeReviewer().post_review(
+            change_number=72257,
+            comments=[
+                {"path": "lustre/a.c", "line": 7, "message": "Leak"},
+                {"path": "/COMMIT_MSG", "line": 3, "message": "Typo"},
+            ],
+            message="Summary",
+            revision="abc",
+            prefix="[AI]",
+        )
+
+        assert result.success is True
+        mock_client.rest.get.assert_called_once_with(
+            "/changes/72257/revisions/abc/files")
+        posted = mock_client.rest.post.call_args[1]["json"]["comments"]
+        assert "lustre/a.c" not in posted
+        assert posted["/COMMIT_MSG"][0]["line"] == 3
+        assert posted["/PATCHSET_LEVEL"] == [
+            {"message": apply_review_prefix("[AI]", "Summary"), "unresolved": False},
+            {"message": apply_review_prefix("[AI]", "lustre/a.c:7: Leak"),
+             "unresolved": True},
+        ]
+
+    @patch("gerrit_cli.reviewer.GerritCommentsClient")
+    def test_post_review_keeps_comments_when_files_unreadable(self, mock_client_class):
+        mock_client = MagicMock()
+        mock_client.rest.get.side_effect = RuntimeError("down")
+        mock_client.rest.post.return_value = {}
+        mock_client_class.return_value = mock_client
+
+        CodeReviewer().post_review(
+            change_number=1,
+            comments=[{"path": "a.c", "line": 2, "message": "x"}],
+        )
+        posted = mock_client.rest.post.call_args[1]["json"]["comments"]
+        assert posted["a.c"][0]["line"] == 2
+
+    @patch("gerrit_cli.reviewer.GerritCommentsClient")
     def test_post_review_nested_dict_format(self, mock_client_class):
         """Test posting a review with Gerrit REST format comments."""
         mock_client = MagicMock()

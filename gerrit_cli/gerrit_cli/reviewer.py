@@ -39,7 +39,7 @@ from dataclasses import dataclass, field
 from typing import Any, Optional
 from urllib.parse import quote
 
-from .client import GerritCommentsClient, with_patchset_comment
+from .client import PATCHSET_LEVEL, GerritCommentsClient, with_patchset_comment
 from .mode import result_fields
 from .models import Author, ChangeInfo
 from .parallel import parallel_map
@@ -604,6 +604,24 @@ class CodeReviewer:
             print(f"Error getting content for {file_change.path}: {e}",
                   file=sys.stderr)
 
+    def _paths_off_revision(self, change_number: int, revision: str,
+                            paths: set[str]) -> set[str]:
+        """Those of paths, files not the /-named special ones, that the
+        revision's file list lacks.  Gerrit answers HTTP 400 to a review
+        with a comment on such a path.  Empty when the list cannot be
+        read: the review is then posted as it is."""
+        files = {p for p in paths if not p.startswith("/")}
+        if not files:
+            return set()
+        try:
+            listed = self.client.rest.get(
+                f"/changes/{change_number}/revisions/{revision}/files")
+        except Exception:  # noqa: BLE001 - post as before
+            return set()
+        if not isinstance(listed, dict) or not listed:
+            return set()
+        return {p for p in files if p not in listed}
+
     def post_review(
         self,
         change_number: int,
@@ -647,14 +665,26 @@ class CodeReviewer:
                 review_input["tag"] = tag
 
             if comments:
+                off_revision = self._paths_off_revision(
+                    change_number, revision,
+                    {c["path"] for c in comments})
                 comments_dict: dict[str, list[dict[str, Any]]] = {}
                 for comment in comments:
                     path = comment["path"]
-                    if path not in comments_dict:
-                        comments_dict[path] = []
-
+                    text = comment["message"]
+                    if path in off_revision:
+                        # Gerrit refuses a comment on a file the
+                        # revision does not list (a merge lists only
+                        # what differs from its auto-merge): post it on
+                        # the patchset, its place written in the text.
+                        where = path if comment.get("line") is None \
+                            else f"{path}:{comment['line']}"
+                        text = f"{where}: {text}"
+                        path = PATCHSET_LEVEL
+                        comment = {"message": comment["message"],
+                                   "unresolved": comment.get("unresolved", True)}
                     comment_input = {
-                        "message": apply_review_prefix(prefix, comment["message"]),
+                        "message": apply_review_prefix(prefix, text),
                         "unresolved": comment.get("unresolved", True),
                     }
                     if comment.get("line") is not None:
@@ -665,7 +695,7 @@ class CodeReviewer:
                         comment_input["side"] = comment["side"]
                     if comment.get("in_reply_to"):
                         comment_input["in_reply_to"] = comment["in_reply_to"]
-                    comments_dict[path].append(comment_input)
+                    comments_dict.setdefault(path, []).append(comment_input)
 
                 review_input["comments"] = comments_dict
 
