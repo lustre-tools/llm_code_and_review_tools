@@ -15,6 +15,7 @@ Helpers mutate `ctx` in place — this mirrors how the original 600-line
 function passed state through locals, but with explicit boundaries and
 each step now readable on its own."""
 
+import os
 import sys
 import time
 from dataclasses import dataclass, field
@@ -24,7 +25,8 @@ from urllib.parse import quote
 
 from ..client import GerritCommentsClient
 from ..conflicts import (
-    OCTOPUS, ConflictCheckError, Patch, Repo, change_id_lookup, check_conflicts, commit_lookup,
+    OCTOPUS, Batch, ConflictCheckError, Patch, Repo, batch_merges, change_id_lookup,
+    check_conflicts, commit_lookup, read_batches,
 )
 from .edges import _break_cycles, _collect_revisions
 from .nodes import _make_node, _update_node_meta, subject_ticket
@@ -258,6 +260,8 @@ class BuildContext:
     collapsed_merges: dict[int, str] = field(default_factory=dict)
     # change owning a merge parent that is no node (_discover_merge_sides)
     merge_side_owner: dict[str, int] = field(default_factory=dict)
+    # the open batch merges on the branch (_mark_batches)
+    batches: list[Batch] = field(default_factory=list)
     labels_by_cn: dict[int, dict[str, Any]] = field(default_factory=dict)
     comment_count_by_cn: dict[int, int] = field(default_factory=dict)
     edges: list[dict[str, Any]] = field(default_factory=list)
@@ -2452,6 +2456,38 @@ def _collapse_merges(ctx: BuildContext) -> int:
     return len(merges)
 
 
+def _mark_batches(ctx: BuildContext) -> int:
+    """Read the batch merges (conflicts.BATCH_MERGES) open on the branch
+    into ctx.batches; their members get a `batch` note (its name, and
+    `batch_ps`, the older patchset it has), the changes on one an
+    `on_batch` note ({"cn", "name"}). The batch merge is an octopus and
+    is not drawn. Returns the number of changes marked."""
+    listed = batch_merges(os.environ)
+    if not listed:
+        return 0
+    ctx.batches, skipped = read_batches(ctx.client.rest.get, ctx.project, ctx.branch, listed)
+    for s in skipped:
+        ctx.log(f" ({s['name']} {s['cn']}: {s['reason']})", end="")
+    marked = 0
+    for b in ctx.batches:
+        for cn, old in b.members.items():
+            node = ctx.nodes.get(cn)
+            if node is None or "batch" in node:
+                continue
+            node["batch"] = b.name
+            if old:
+                node["batch_ps"] = old
+            marked += 1
+        for node in ctx.nodes.values():
+            commit = node.get("current_commit", "")
+            # a merge on it (the next tier's batch) is taken out anyway
+            if commit not in ctx.merge_parents \
+                    and ctx.revision_parents.get(commit) in b.revisions:
+                node.setdefault("on_batch", {"cn": b.cn, "name": b.name})
+                marked += 1
+    return marked
+
+
 def _assemble_payload(ctx: BuildContext) -> dict[str, Any]:
     """Flatten the accumulated build state into the final dict shape
     consumed by `render.generate_html`."""
@@ -2546,6 +2582,10 @@ def _assemble_payload(ctx: BuildContext) -> dict[str, Any]:
         # Whether change messages were fetched: without them there is
         # no review activity or abandon time, and the Stats tab says so.
         "review_activity": bool(ctx.fetch_details),
+        # The batch merges read (_mark_batches); absent when none is.
+        **({"batches": [{"cn": b.cn, "ps": b.ps, "name": b.name}
+                        for b in getattr(ctx, "batches", [])]}
+           if getattr(ctx, "batches", None) else {}),
         "stats": {
             "node_count": len(ctx.nodes) - len(unrelated_parents),
             "edge_count": len(ctx.edges),
@@ -2637,7 +2677,7 @@ def _check_conflicts(ctx: BuildContext, repo: Repo) -> dict[str, Any]:
         owners, lookup=commit_lookup(get, _DISCOVERY_BATCH_SIZE),
         next_branch=f"{ctx.branch}-next",
         change_lookup=change_id_lookup(get, ctx.project, ctx.branch, _DISCOVERY_BATCH_SIZE),
-        log=ctx.log,
+        log=ctx.log, batches=getattr(ctx, "batches", None) or None,
     )
     for cn, n in sorted(ctx.nodes.items()):
         if n["status"] == "NEW" and cn not in inflight:
@@ -2963,6 +3003,9 @@ def build_graph(
     sides = _discover_merge_sides(ctx)
     if sides:
         logger.note(f"+{sides} in-flight change(s) under merge changes")
+    if marked := _mark_batches(ctx):
+        logger.note(f"{marked} change(s) in or on "
+                    + ", ".join(f"{b.name} ({b.cn})" for b in ctx.batches))
 
     payload = _assemble_payload(ctx)
     if name:

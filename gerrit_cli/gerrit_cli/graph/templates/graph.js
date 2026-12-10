@@ -2114,7 +2114,7 @@ function styleForNode(node, flags, position, C) {
     return {
         id: node.id,
         label: nodeLabel(node),
-        ...(node.on_merge ? { title: mergeText(node.on_merge) } : {}),
+        ...(nodeTitle(node) ? { title: nodeTitle(node) } : {}),
         x: position.x,
         y: position.y,
         fixed: { x: true, y: true },
@@ -2133,6 +2133,21 @@ function styleForNode(node, flags, position, C) {
         _isAnchor: flags.isAnchor,
         _isMain: flags.isMain,
     };
+}
+
+// The tooltip: the merge a change is on, the batch merge it is in or on.
+function nodeTitle(node) {
+    return [node.on_merge ? mergeText(node.on_merge) : '', ...batchNotes(node)]
+        .filter(Boolean).join('\n');
+}
+
+// A batch merge (conflicts.BATCH_MERGES, not drawn: it never lands)
+// the change is in (with the older patchset it has) or sits on.
+function batchNotes(node, link = id => '#' + id) {
+    const out = [];
+    if (node.batch) out.push('in ' + node.batch + (node.batch_ps ? ' at ps' + node.batch_ps : ''));
+    if (node.on_batch) out.push('on ' + node.on_batch.name + ' (' + link(node.on_batch.cn) + ')');
+    return out;
 }
 
 // A change on a merge change (left out of the graph: it never lands).
@@ -2277,6 +2292,15 @@ function nextResult(id) {
     return q && q.results ? q.results[String(id)] : undefined;
 }
 
+// The first batch merge it conflicts on: {batch, res}, or undefined.
+function batchConflict(id) {
+    for (const b of (G.conflicts && G.conflicts.batches) || []) {
+        const res = b.results && b.results[String(id)];
+        if (res && res.status === 'conflict') return { batch: b, res };
+    }
+    return undefined;
+}
+
 // A change that lands on the branch but collides with a queued patch
 // in the graph: dashed, since the collision comes once that lands.
 function styleForNextConflict(from, res, C, faded) {
@@ -2395,6 +2419,14 @@ function renderGraph(keepView = false) {
             const who = nr.with && nr.with.cn ? ' #' + nr.with.cn : '';
             style.label = style.label.replace(/^[^\n]*/,
                 m => m + '  \u2717 conflicts with ' + G.conflicts.next.branch + who);
+        }
+        const bc = conflicts && cr.status === 'clean' && nr.status !== 'conflict' && batchConflict(id);
+        if (bc) {
+            style.color.border = C.conflict;
+            style.borderWidth = 4;
+            const who = bc.res.with && bc.res.with.length ? ' #' + bc.res.with[0].cn : '';
+            style.label = style.label.replace(/^[^\n]*/,
+                m => m + '  \u2717 conflicts with ' + bc.batch.name + who);
         }
         if (conflicts && cr.status === 'conflict') {
             style.color.border = (cr.base || cr.parent || cr.merge_conflict) ? C.edgeStale : C.conflict;
@@ -2710,6 +2742,11 @@ function showNodeInfo(id) {
                 .replace(/^on/, 'On')}: it lands after the in-flight changes under each of them, one series after the other. The merge change is not drawn.</span>
         </div>`
         : '';
+    const batchBanner = node.on_batch
+        ? `<div class="field" style="background:var(--bg-inset);border-left:3px solid var(--text-muted);padding:6px 10px;border-radius:4px;margin-bottom:8px">
+            <span style="color:var(--text-muted);font-size:12px">On ${esc(node.on_batch.name)} (${nodeLink(node.on_batch.cn)}), a batch merge: it never lands, so only this change's own diff is tried on ${esc(node.branch || 'the branch')}. The batch merge is not drawn.</span>
+        </div>`
+        : '';
     const anchorBanner = (node.id === currentAnchor)
         ? `<div class="field" style="background:rgba(255,166,87,0.12);border-left:3px solid ${C.HIGHLIGHT.border};padding:6px 10px;border-radius:4px;margin-bottom:8px">
             <span style="color:${C.HIGHLIGHT.border};font-weight:700">★ Anchor</span>
@@ -2743,12 +2780,14 @@ function showNodeInfo(id) {
     const staleBanner = stale
         ? `<div class="pbanner" style="border-left-color:#d29922;color:#d29922">Needs a rebase: based on ps${stale.parent_patchset} of <a href="#" onclick="clickNode(${stale.from});return false">#${stale.from}</a>, now at ps${stale.parent_latest}</div>`
         : '';
-    const tags = (node.topic ? tag('topic ' + node.topic, ref.size && inSelection({ topic: node.topic }, ref)) : '')
+    const tags = batchChip(node)
+        + (node.topic ? tag('topic ' + node.topic, ref.size && inSelection({ topic: node.topic }, ref)) : '')
         + (node.hashtags || []).map(h => tag(h, ref.size && inSelection({ hashtags: [h] }, ref))).join('');
 
     panel.innerHTML = `
         ${anchorBanner}
         ${mergeBanner}
+        ${batchBanner}
         ${unrelatedBanner}
         ${focusBanner}
         ${staleBanner}
@@ -2787,12 +2826,19 @@ function tagChip(text, on, color) {
     return '<span class="ptag"' + (c ? ` style="color:${c};box-shadow:inset 0 0 0 1px ${c}"` : '') + '>' + esc(text) + '</span>';
 }
 
+// The batch merge a change is in, as a chip in the color of a queued
+// change's border.
+function batchChip(node) {
+    return node.batch ? tagChip(batchNotes({ batch: node.batch, batch_ps: node.batch_ps })[0],
+        false, getColors().STATUS.MERGED.border) : '';
+}
+
 // A change's hashtags as chips, the queue's (master-next) in the color
 // of a queued change's border.
 function hashtagChips(node) {
     const ref = focusOnly() ? tagSel : ASKED;
     const queue = (G.conflicts && G.conflicts.next && G.conflicts.next.branch) || 'master-next';
-    return (node.hashtags || []).map(h => tagChip(h, ref.size && inSelection({ hashtags: [h] }, ref),
+    return batchChip(node) + (node.hashtags || []).map(h => tagChip(h, ref.size && inSelection({ hashtags: [h] }, ref),
         h === queue || h === 'master-next' ? getColors().STATUS.MERGED.border : '')).join('');
 }
 
@@ -2877,6 +2923,7 @@ function conflictSection(node) {
     const summary = res.status !== 'clean' ? `<span style="color:${C.conflict}">\u2717 Does not land on ${branch}</span>`
         : n ? `<span style="color:${C.conflict}">\u2717 ${n} conflict${n > 1 ? 's' : ''}</span>`
         : nr && nr.status === 'conflict' ? `<span style="color:${C.conflict}">\u2717 On ${esc(G.conflicts.next.branch)}</span>`
+        : batchConflict(node.id) ? `<span style="color:${C.conflict}">\u2717 On ${esc(batchConflict(node.id).batch.name)}</span>`
         : `<span style="color:#3fb950">\u2713 None</span>`;
     return `
         <section class="psec">
@@ -2886,12 +2933,49 @@ function conflictSection(node) {
             <div class="k">${branch}<small>${esc(G.conflicts.tip.substring(0, 10))}</small></div>
             <div class="v">${onBranch}${baseNote}</div>
             ${nextField(node, res, link, files)}
+            ${batchFields(node, link, files)}
         </div>
         <div class="psub">With other in-flight changes${rows.length ? ` (${rows.length})` : ''}</div>
         ${others}
         ${through.length ? `<div class="psub">Through the changes below it (${through.length})</div>${through.join('')}` : ''}
         </div>
         </section>`;
+}
+
+// The Conflicts section's line for each batch merge, like the queue's:
+// the change lands after its members on <branch>-next (or the branch).
+function batchFields(node, link, files) {
+    return ((G.conflicts && G.conflicts.batches) || []).map(b => {
+        const name = esc(b.name);
+        const head = `${name}<small>${link(b.cn)}${b.lands ? ', ' + b.lands.length + ' members on ' + esc(b.onto) : ''}</small>`;
+        const r = b.results && b.results[String(node.id)];
+        const dna = b.does_not_apply;
+        let text;
+        if (b.skipped) {
+            text = `Not used: ${esc(b.skipped)}.`;
+        } else if (dna && (!r || r.status !== 'member')) {
+            text = `Not checked: the batch does not apply, ${link(dna.cn)} fails on ${esc(b.onto)}`
+                + (dna.files ? `: ${files(dna.files)}` : '');
+        } else if (!r) {
+            text = `<span style="color:var(--text-muted)">Not tried: it does not land on ${esc(G.conflicts.branch)}.</span>`;
+        } else if (r.status === 'queued') {
+            text = `Queued: this change is on ${esc(b.onto)} already.`;
+        } else if (r.status === 'member') {
+            text = r.member_ps ? `In it at ps${r.member_ps}, current ps${node.current_patchset}.`
+                : `In it: this change is on ${name}.`;
+        } else if (r.status === 'clean') {
+            text = `<span style="color:#3fb950;font-weight:600">Applies</span>`;
+        } else if (r.status === 'conflict') {
+            const w = (r.with || []).map(x => link(x.cn)).join(', ');
+            text = `<span style="color:${getColors().conflict};font-weight:600">Conflicts${w ? ' with' : ''}</span>`
+                + (w ? ' ' + w : '') + `: ${files(r.files)}`;
+        } else if (r.status === 'blocked') {
+            text = `Blocked: ${link(r.by)} below it does not apply on ${name}`;
+        } else {
+            text = `Not checked: ${esc(r.reason || r.status)}`;
+        }
+        return `<div class="k">${head}</div><div class="v">${text}</div>`;
+    }).join('');
 }
 
 // The Conflicts section's line for the queue (master-next).
