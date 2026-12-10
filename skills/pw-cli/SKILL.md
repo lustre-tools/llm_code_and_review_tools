@@ -115,7 +115,11 @@ Each starts one run at once and answers on the change itself:
 - `lreview` posts AI review findings on the current patchset as inline
   comments; 30 to 90 minutes, `--light` is quicker. It never votes.
 - `rebase` rebases the change onto master, once. Anyone may ask, on any
-  change, watched or not. Below smallfix, or unwatched, it is a simple
+  change, watched or not.  Do not ask it for a change that stands on an
+  open empty merge (a master-next tier merge, an octopus) only because
+  the merge's parents landed: that change lands as it is, and moving it
+  off the merge drops its votes (gerrit-patch-workflow, "Changes on an
+  empty merge"). Below smallfix, or unwatched, it is a simple
   rebase: uploaded when it needs no code changes or only mechanical
   substitutions, and said on the change; any other conflict is left for a
   person. `CONFLICT` when another run is on the change (`busy`) or it is

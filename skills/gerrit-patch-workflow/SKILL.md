@@ -1,6 +1,6 @@
 ---
 name: gerrit-patch-workflow
-description: This skill should be used for work on Gerrit changes with the gerrit/gc CLI - "what comments are on this patch", "reply to the review feedback", "address the reviewer comments", "mark that thread done", "shepherd this patch series", "what is the status of my patches", "post a review on this change", "add a reviewer", "check the CI status of my patches", "upload the new patchset", "push this commit to Gerrit", "push this as a private patch", "upload a private change", "upload this as WIP", "mark the change ready for review", "lock this change", "unlock the patch", "is this change locked", "push fails with cannot add patch set", "rebase and repush the series", "is there already a patch for this", "find the follow-up to this change", "does this conflict with", "deconflict this patch", "will this land cleanly", "can we avoid the rebase". Covers comment triage, staged replies, uploading patchsets, patch locks, multi-patch series sessions, finding related changes, deconflicting against other open changes, and Lustre commit-message rules.
+description: This skill should be used for work on Gerrit changes with the gerrit/gc CLI - "what comments are on this patch", "reply to the review feedback", "address the reviewer comments", "mark that thread done", "shepherd this patch series", "what is the status of my patches", "post a review on this change", "add a reviewer", "check the CI status of my patches", "upload the new patchset", "push this commit to Gerrit", "push this as a private patch", "upload a private change", "upload this as WIP", "mark the change ready for review", "lock this change", "unlock the patch", "is this change locked", "push fails with cannot add patch set", "rebase and repush the series", "is there already a patch for this", "find the follow-up to this change", "does this conflict with", "deconflict this patch", "will this land cleanly", "can we avoid the rebase", "the merge's parents landed, rebase the children", "can this merge commit be abandoned". Covers comment triage, staged replies, uploading patchsets, patch locks, multi-patch series sessions, finding related changes, deconflicting against other open changes, changes stacked on empty merges, and Lustre commit-message rules.
 version: 0.1.0
 ---
 
@@ -243,6 +243,36 @@ taking a review suggestion on lines another change rewrites. Inside a
 clone of the project run `gc conflicts <cn>`, then read `deconflicting.md`
 in this skill's directory before acting on the result: who moves, which
 fixes need no asking, how to verify an edit.
+
+### Changes on an empty merge
+
+An empty merge change (two or more parents, no diff of its own: the
+master-next tier merges, the octopus merge, a two-parent merge joining
+two series) never lands itself.  It is there so the changes on top of
+it are built, tested and reviewed on one conflict-free base.  A child
+is ready to land when it has two CI +1, two CR +1, every parent with
+the same votes, and no conflict with master.  The gatekeeper then
+cherry-picks the child onto master by itself; the merge stays behind,
+open, until no open change depends on it.
+
+- **When the merge's parents land, change nothing.**  Leave the merge
+  and every child on it as they are.  "Parent merged, rebase onto
+  master" is wrong here: moving a child off the merge drops its votes
+  and throws away the tested path the merge exists to give it.
+- **Move a child off the merge only when it changes anyway.**  A child
+  with a real conflict with master (`gc conflicts`, or checkpatch
+  "cannot be cherry-picked") is rebased onto master.  A child whose
+  code is modified for another reason (a bug fix, a refresh the user
+  asked for) loses its votes regardless, so once the merge no longer
+  joins two or more open parents it may be rebased onto master, or
+  onto the one parent still open; while the merge still combines open
+  parents, upload it on the merge as it is.
+- **Abandon a merge only when no open change descends from it**, every
+  child having landed or moved off it.  Check with `gc related` first;
+  abandoning it earlier strands the children it was made for.
+- A tool, bot or sweep that reports "parent merged, rebase" or
+  "obsolete merge, abandon" on such a change is wrong about it: treat
+  an open empty merge parent as intended, and keep it.
 
 ## Deleting comments and change messages
 
