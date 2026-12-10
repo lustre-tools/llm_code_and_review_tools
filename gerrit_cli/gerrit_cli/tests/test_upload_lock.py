@@ -99,7 +99,11 @@ def merge(work, side_subject, side_cid, merge_subject, merge_cid):
     commit(work, side_subject, cid=side_cid, committer=BOT)
     side = git(work, "rev-parse", "HEAD")
     git(work, "checkout", "-q", "-")
-    git(work, "merge", "-q", "--no-ff", "--no-commit", side)
+    # git merge wants a committer even with --no-commit; a CI runner's
+    # account has no name to fall back on.
+    env = dict(os.environ, GIT_COMMITTER_NAME=BOT[0],
+               GIT_COMMITTER_EMAIL=BOT[1])
+    git(work, "merge", "-q", "--no-ff", "--no-commit", side, env=env)
     return commit(work, merge_subject, cid=merge_cid, committer=BOT)
 
 
