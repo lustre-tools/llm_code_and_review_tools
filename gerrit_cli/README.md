@@ -256,6 +256,79 @@ to do, and the message ends with it.
 appended to -- for a Gerrit whose git endpoint lives elsewhere, or a
 local bare repository in tests.
 
+## Patch Locks
+
+A patch lock is a project label whose function is `PatchSetLock`. While
+anyone holds its highest value (+1) on a change's current patch set,
+Gerrit refuses new patch sets (`git push` fails with "cannot add patch
+set to N."), rebase, abandon, move and edits; reviews, CI votes and
+submit go on. Gerrit keeps one such vote per person, and the change is
+unlocked only when all of them are gone. The project's admin adds the
+label, for example:
+
+```ini
+[label "Patch-Lock"]
+	function = PatchSetLock
+	value = 0 No lock from you
+	value = +1 Locked: no new patch sets until every lock is removed
+	defaultValue = 0
+[access "refs/heads/*"]
+	label-Patch-Lock = +0..+1 group Registered Users
+	removeLabel-Patch-Lock = +0..+1 group Registered Users
+```
+
+`removeLabel` lets those users remove other people's locks; without it
+only the holder, the change owner and admins can. Each group named needs
+its line in the project's `groups` file.
+
+The commands treat the locks as one switch:
+
+```bash
+gc lock 12345 -m "testing for landing"   # on; no vote if already locked
+gc unlock 12345                          # off: removes every lock
+gc lock-status 12345                     # locked? by whom? (no login needed)
+gc search "label:Patch-Lock=+1 status:open"   # every locked change
+```
+
+The label is `Patch-Lock` unless `--label` or `GERRIT_LOCK_LABEL` names
+another. `unlock` fails with the holders' names when a lock is left that
+the account may not remove. In drafts mode both `lock` and `unlock` are
+refused, as votes are.
+
+**Merge commits.** `gc upload` locks every merge or octopus commit it
+pushes, so that a rebase -- `gc rebase`, Gerrit's Rebase button, a
+series rebase -- runs into the lock instead of moving it.
+
+**In the way of an action.** Before a push, `gc upload` checks every
+change the push would update. One locked merge commit in an explicit
+`gc upload` -- the owner updating it -- is lifted, pushed and locked
+again, with a warning. Anything more is refused with `CHANGE_LOCKED`
+and the full list, so the user decides first:
+
+```
+This upload would update 3 locked changes: 72488 'merge one' (merge commit,
+locked by Marc Vef); 72491 'merge two' (merge commit, locked by Marc Vef);
+72487 'side one' (locked by Alice). ... To do it anyway, ask the user; with
+their OK run the upload again with --override-locks: the locks are lifted
+for the upload and set again after it.
+```
+
+`details.locked` holds the same list. `--override-locks` is the user's
+yes: every lock in the way is lifted and set again after the push, and
+`warnings` names whose lock was overridden. A rebase-driven upload (the
+series workflow) never lifts a lock on its own. `--dry-run` reports the
+list in `lock.needs_override` instead of refusing. A push that only adds
+commits on top of an unchanged locked change is not affected. A lock the
+account may not remove stops the upload before anything is rewritten or
+pushed; a push that fails puts the lifted locks back. The output's
+`lock` field lists `overridden`, `needs_override`, `merges_to_lock` and
+`locked`.
+
+`gc rebase` and `gc abandon` report a lock as `CHANGE_LOCKED` with
+Gerrit's reason; with `--override-locks` they lift it, act, and (rebase)
+set it again -- an abandoned change takes no votes, so its locks stay
+lifted.
+
 ## Series Graph (DAG Visualizer)
 
 Visualize the full DAG of all related changes for a patch series as an
@@ -928,8 +1001,12 @@ vote <URL> <label> <score>       # Vote on a label (alias: label)
 set-topic <URL> <topic>          # Set the change topic
 hashtag <URL> --add <tag>        # Add/remove hashtags (--add/--remove)
 rebase <URL>                     # Rebase a change onto its target branch
+                                 #   (--override-locks: past a patch lock)
 abandon <URL>                    # Abandon a Gerrit change
 restore <URL>                    # Restore an abandoned change
+lock <URL> [-m reason]           # Lock against new patch sets (Patch Locks)
+unlock <URL>                     # Remove every lock on the change
+lock-status <URL>                # Locked? By whom?
 message <URL> "text"             # Post a top-level (patchset-level) comment;
                                  #   --no-thread: a bare change message
 delete-comment <URL> <ID> --reason R    # Gerrit admins: replace a published
@@ -954,6 +1031,7 @@ upload [CHANGE]                  # Push HEAD as a new patchset (see above)
 upload [CHANGE] --series         # Push every new commit up to HEAD
 upload --project P --branch B    # Push HEAD as a new change
 upload [CHANGE] --base master-next  # HEAD rebased onto master-next, still for master
+upload [CHANGE] --override-locks   # Update locked changes anyway (user's OK)
 ```
 
 ### Reintegration (for stale patches)

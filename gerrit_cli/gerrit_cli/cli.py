@@ -145,6 +145,7 @@ from .commands import staging as _cmd_staging
 from .commands import review as _cmd_review
 from .commands import ci as _cmd_ci
 from .commands import change as _cmd_change
+from .commands import lock as _cmd_lock
 from .commands import reviewers as _cmd_reviewers
 from .commands import reviewer_candidates as _cmd_reviewer_candidates
 from .commands import meta as _cmd_meta
@@ -195,6 +196,9 @@ cmd_abandon = _cmd_change.cmd_abandon
 cmd_restore = _cmd_change.cmd_restore
 cmd_rebase = _cmd_change.cmd_rebase
 cmd_vote = _cmd_change.cmd_vote
+cmd_lock = _cmd_lock.cmd_lock
+cmd_unlock = _cmd_lock.cmd_unlock
+cmd_lock_status = _cmd_lock.cmd_lock_status
 cmd_set_topic = _cmd_change.cmd_set_topic
 cmd_hashtag = _cmd_change.cmd_hashtag
 cmd_related = _cmd_change.cmd_related
@@ -425,6 +429,9 @@ def build_handlers():
         'restore': cmd_restore,
         'rebase': cmd_rebase,
         'vote': cmd_vote,
+        'lock': cmd_lock,
+        'unlock': cmd_unlock,
+        'lock_status': cmd_lock_status,
         'diff': cmd_diff,
         'message': cmd_message,
         'publish_drafts': cmd_publish_drafts,

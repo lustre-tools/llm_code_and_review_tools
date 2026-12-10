@@ -9,6 +9,67 @@ from ..mode import (MODE_ENV_VAR, MODE_FULL, DraftModeError, get_mode,
 from ._helpers import _cli, error_code_for, output_error, output_success
 
 
+def _lift_locks(client, change_number, command, pretty):
+    """Lift every patch lock on a change for --override-locks.
+
+    Return: (lock state, the locks removed as printed accounts); the
+            state is None when the change is not locked.  A lock the
+            account may not remove exits with CHANGE_LOCKED, after setting
+            again any removed on the way.
+    """
+    from ..patch_lock import (fetch_lock_state, holder_names, lock_label,
+                              remove_all_locks, set_lock)
+    _, state = fetch_lock_state(client, change_number, lock_label())
+    if not state["configured"] or not state["locks"]:
+        return None, []
+    me = client.get_self_account().get("_account_id")
+    removed, refused = remove_all_locks(client, change_number, state, me)
+    if refused:
+        if removed:
+            set_lock(client, change_number, state)
+        sys.exit(output_error(
+            ErrorCode.CHANGE_LOCKED,
+            f"Change {change_number} is locked and your account may not "
+            f"remove the lock of {holder_names(refused)}; nothing was "
+            f"done.", command, pretty))
+    return state, removed
+
+
+def _restore_locks(client, change_number, state):
+    """Set the lock again after --override-locks (best effort)."""
+    from ..patch_lock import set_lock
+    if state is None:
+        return None
+    try:
+        set_lock(client, change_number, state)
+        return None
+    except Exception as e:
+        return (f"Could not lock change {change_number} again: {e}. "
+                f"Run: gerrit lock {change_number}")
+
+
+def _conflict_exit(e, change_number, action, guess, command, pretty):
+    """Exit for a 409 from Gerrit, with Gerrit's own reason when it has one.
+
+    A patch lock is reported as CHANGE_LOCKED: the generic guess would
+    send the caller looking for conflicts that are not there.
+    """
+    response = getattr(e, "response", None)
+    reason = (getattr(response, "text", "") or "").strip()
+    if "is locked" in reason:
+        sys.exit(output_error(
+            ErrorCode.CHANGE_LOCKED,
+            f"Change {change_number} cannot be {action}: {reason}. "
+            f"See who locked it: gerrit lock-status {change_number}. To do "
+            f"it anyway, ask the user; with their OK run it again with "
+            f"--override-locks.",
+            command, pretty))
+    sys.exit(output_error(
+        ErrorCode.API_ERROR,
+        f"Change {change_number} cannot be {action} "
+        f"({reason or guess})", command, pretty))
+
+
 def cmd_abandon(args):
     """Abandon a Gerrit change."""
     cli = _cli()
@@ -34,7 +95,15 @@ def cmd_abandon(args):
             output_success(data, command, pretty)
             sys.exit(ExitCode.SUCCESS)
 
-        result = client.abandon_change(change_number, message=message)
+        state, overrode = (_lift_locks(client, change_number, command,
+                                       pretty)
+                           if getattr(args, 'override_locks', False)
+                           else (None, []))
+        try:
+            result = client.abandon_change(change_number, message=message)
+        except Exception:
+            _restore_locks(client, change_number, state)
+            raise
 
         data = {
             "success": True,
@@ -42,6 +111,9 @@ def cmd_abandon(args):
             "status": result.get("status", "ABANDONED"),
             "subject": result.get("subject", ""),
         }
+        if overrode:
+            # An abandoned change takes no votes: the locks stay lifted.
+            data["overrode_locks"] = overrode
 
         output_success(data, command, pretty)
         sys.exit(ExitCode.SUCCESS)
@@ -49,13 +121,10 @@ def cmd_abandon(args):
     except ValueError as e:
         sys.exit(output_error(ErrorCode.INVALID_INPUT, str(e), command, pretty))
     except Exception as e:
-        error_str = str(e)
-        if "409" in error_str:
-            sys.exit(output_error(
-                ErrorCode.API_ERROR,
-                f"Change {change_number} cannot be abandoned (may already be abandoned or merged)",
-                command, pretty
-            ))
+        if "409" in str(e):
+            _conflict_exit(e, change_number, "abandoned",
+                           "may already be abandoned or merged",
+                           command, pretty)
         sys.exit(output_error(error_code_for(e), str(e), command, pretty))
 
 
@@ -106,7 +175,15 @@ def cmd_rebase(args):
         base_url, change_number = cli.GerritCommentsClient.parse_gerrit_url(args.url)
         client = cli.GerritCommentsClient()
 
-        result = client.rebase_change(change_number)
+        state, overrode = (_lift_locks(client, change_number, command,
+                                       pretty)
+                           if getattr(args, 'override_locks', False)
+                           else (None, []))
+        try:
+            result = client.rebase_change(change_number)
+        except Exception:
+            _restore_locks(client, change_number, state)
+            raise
 
         data = {
             "success": True,
@@ -114,6 +191,12 @@ def cmd_rebase(args):
             "status": result.get("status", "NEW"),
             "subject": result.get("subject", ""),
         }
+        if overrode:
+            data["overrode_locks"] = overrode
+            problem = _restore_locks(client, change_number, state)
+            data["relocked"] = problem is None
+            if problem:
+                data["warnings"] = [problem]
 
         output_success(data, command, pretty)
         sys.exit(ExitCode.SUCCESS)
@@ -121,14 +204,10 @@ def cmd_rebase(args):
     except ValueError as e:
         sys.exit(output_error(ErrorCode.INVALID_INPUT, str(e), command, pretty))
     except Exception as e:
-        error_str = str(e)
-        if "409" in error_str:
-            sys.exit(output_error(
-                ErrorCode.API_ERROR,
-                f"Change {change_number} cannot be rebased "
-                f"(may have merge conflicts or already be up to date)",
-                command, pretty
-            ))
+        if "409" in str(e):
+            _conflict_exit(e, change_number, "rebased",
+                           "may have merge conflicts or already be up to "
+                           "date", command, pretty)
         sys.exit(output_error(error_code_for(e), str(e), command, pretty))
 
 

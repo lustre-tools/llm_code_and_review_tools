@@ -630,6 +630,25 @@ class GerritCommentsClient:
         """
         self.rest.delete(f"/changes/{change_number}/reviewers/{reviewer}")
 
+    def delete_vote(
+        self, change_number: int, account: int | str, label: str
+    ) -> None:
+        """Remove one account's vote on a label of a change.
+
+        Gerrit lets an account remove its own vote, and others' where it
+        has the label's Remove Label permission (or owns the change, or
+        is an admin); it answers 403 otherwise.
+
+        Args:
+            change_number: The change number
+            account: Account ID, username, or "self"
+            label: The label's name
+        """
+        self.rest.post(
+            f"/changes/{change_number}/reviewers/{account}/votes/{label}/delete",
+            json={},
+        )
+
     def abandon_change(
         self,
         change_number: int,

@@ -32,6 +32,10 @@ def cmd_upload(args):
             ci_reviewers=not getattr(args, "no_ci_reviewers", False),
             author_edit=not getattr(args, "no_author_edit", False),
             max_commits=getattr(args, "max_commits", None),
+            # An explicit upload is the owner updating on purpose: a
+            # locked merge commit is unlocked, pushed and locked again.
+            unlock_merges=True,
+            override_locks=getattr(args, "override_locks", False),
         )
     except UploadError as e:
         output_result(

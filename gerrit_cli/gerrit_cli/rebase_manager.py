@@ -16,7 +16,8 @@ from .reintegration import ReintegrationManager, ReintegrationState
 from .replier import CommentReplier
 from .series import PatchInfo, SeriesFinder
 from .session import RebaseSession, SessionManager
-from .upload import upload
+from .errors import ErrorCode
+from .upload import UploadError, upload
 
 
 class RebaseManager:
@@ -1101,6 +1102,22 @@ class RebaseManager:
             data = upload(
                 self.client, change=str(session.target_change), series=True
             )
+        except UploadError as e:
+            if e.code == ErrorCode.CHANGE_LOCKED:
+                # Not "run gc upload": that would update the change on
+                # purpose, which is what the lock is there to stop.
+                return [
+                    f"\u26a0 Not uploaded: {e}",
+                    "  The series was rebased locally only. Ask the user; "
+                    "with their OK: gc --user "
+                    f"{client_module.CREDENTIAL_SET} upload "
+                    f"{session.target_change} --series --override-locks",
+                ]
+            return [
+                f"\u26a0 Auto-push failed: {e}",
+                f"  Run manually: gc --user {client_module.CREDENTIAL_SET} "
+                f"upload {session.target_change} --series",
+            ]
         # Broad for the reason the plain push's handler gives.
         except Exception as e:
             return [

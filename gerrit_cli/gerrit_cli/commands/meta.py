@@ -1133,6 +1133,62 @@ that conflicts or has nothing to do.
         ],
         "related": ["related", "checkout", "upload", "conflicts"],
     },
+    "lock": {
+        "summary": "Lock a change against new patch sets",
+        "description": """
+Turn a change's patch lock on. The lock is a label whose function is
+PatchSetLock (default name Patch-Lock, else --label or $GERRIT_LOCK_LABEL);
+the project's admin adds it to project.config. While a change is locked,
+Gerrit refuses new patch sets, rebase, abandon, move and edits -- a push
+fails with "cannot add patch set to N." -- while reviews, CI votes and
+submit go on. Gerrit keeps one lock vote per person; lock treats them as
+one switch and adds no vote when the change is already locked by anyone.
+A lock does not carry over to a new patch set. gc upload locks every merge
+commit it pushes; an action a lock is in the way of (upload, rebase,
+abandon) is refused with the list of locked changes, and
+--override-locks, given on the user's word, lifts the locks for it and
+sets them again after.
+""",
+        "examples": [
+            {
+                "command": "gc lock 12345 -m \"testing for landing\"",
+                "description": "Lock a change, saying why",
+            },
+        ],
+        "related": ["unlock", "lock-status", "upload"],
+    },
+    "unlock": {
+        "summary": "Unlock a change: remove every lock on it",
+        "description": """
+Turn a change's patch lock off: remove every lock vote on it, whoever set
+it. Removing someone else's lock needs the project to grant Remove Label
+on the lock label (or ownership of the change, or admin); a lock that
+cannot be removed makes the command fail and names who holds it.
+""",
+        "examples": [
+            {
+                "command": "gc unlock 12345",
+                "description": "Unlock the change",
+            },
+        ],
+        "related": ["lock", "lock-status"],
+    },
+    "lock-status": {
+        "summary": "Whether a change is locked, and by whom",
+        "description": """
+Report whether a change is locked and who holds the locks. "configured"
+is false when the change's project has no such label. Works without
+credentials. Gerrit's search finds locked changes: gc search
+"label:Patch-Lock=+1 status:open".
+""",
+        "examples": [
+            {
+                "command": "gc lock-status 12345",
+                "description": "Is the change locked?",
+            },
+        ],
+        "related": ["lock", "unlock", "search"],
+    },
     "set-topic": {
         "summary": "Set a change's topic",
         "description": """

@@ -10,7 +10,7 @@ _gerrit_completions() {
     _init_completion || return
 
     local global_opts="--envelope --help --user --version -U -h"
-    local commands="abandon abort ack add-reviewer batch check checkout co comments conflicts continue-reintegration delete-comment delete-message describe diff done examples explain extract find-user finish-patch graph hashtag info label maloo message next-patch publish-drafts push rebase related remove-reviewer reply restore review review-series reviewer-candidates reviewers s search series-comments series-info series-status set-topic skip-reintegration stage staged status test-numbers upload vote watch work-on-patch"
+    local commands="abandon abort ack add-reviewer batch check checkout co comments conflicts continue-reintegration delete-comment delete-message describe diff done examples explain extract find-user finish-patch graph hashtag info label lock lock-status maloo message next-patch publish-drafts push rebase related remove-reviewer reply restore review review-series reviewer-candidates reviewers s search series-comments series-info series-status set-topic skip-reintegration stage staged status test-numbers unlock upload vote watch work-on-patch"
 
     # The command is the first word that is not a global option.
     local cmd="" i=1
@@ -41,7 +41,7 @@ _gerrit_completions() {
 
     local opts=""
     case "$key" in
-        abandon) opts="--dry-run --envelope --help --message --pretty --user -U -h -m -n -p" ;;
+        abandon) opts="--dry-run --envelope --help --message --override-locks --pretty --user -U -h -m -n -p" ;;
         abort) opts="--envelope --help --keep-changes --user -U -h -k" ;;
         ack) opts="--envelope --help --pretty --user -U -h -p" ;;
         add-reviewer) opts="--cc --dry-run --envelope --help --pretty --user -U -h -n -p" ;;
@@ -64,12 +64,14 @@ _gerrit_completions() {
         hashtag) opts="--add --envelope --help --pretty --remove --user -U -a -h -p -r" ;;
         info) opts="--envelope --help --pretty --show-bots --user -U -h -p" ;;
         label|vote) opts="--envelope --help --message --no-thread --pretty --user -U -h -m -p" ;;
+        lock) opts="--envelope --help --label --message --pretty --user -U -h -m -p" ;;
+        lock-status) opts="--envelope --help --label --pretty --user -U -h -p" ;;
         maloo) opts="--envelope --help --patchset --pretty --user -U -h -p -r" ;;
         message) opts="--envelope --help --no-thread --pretty --unresolved --user -U -h -p" ;;
         next-patch) opts="--envelope --help --user --with-comments -U -h" ;;
         publish-drafts) opts="--dry-run --envelope --expect-patchset --help --pretty --user -U -h -n -p" ;;
         push) opts="--dry-run --envelope --help --user -U -h -n" ;;
-        rebase) opts="--envelope --help --pretty --user -U -h -p" ;;
+        rebase) opts="--envelope --help --override-locks --pretty --user -U -h -p" ;;
         related) opts="--envelope --help --pretty --user -U -h -p" ;;
         remove-reviewer) opts="--dry-run --envelope --help --pretty --user -U -h -n -p" ;;
         reply) opts="--ack --done --dry-run --envelope --help --pretty --resolve --url --user -U -a -d -h -n -p -r -u" ;;
@@ -92,7 +94,8 @@ _gerrit_completions() {
         staged:show) opts="--envelope --help --pretty --user -U -h -p" ;;
         status) opts="--envelope --help --user -U -h" ;;
         test-numbers) opts="--branch --days --envelope --except-branches --family --help --human --pretty --suggest --user -U -h -p" ;;
-        upload) opts="--base --branch --dry-run --envelope --expect-patchset --help --max-commits --no-amend --no-author-edit --no-ci-reviewers --private --project --public --ready --repo --series --topic --user --wip -C -U -b -h -n -t" ;;
+        unlock) opts="--envelope --help --label --pretty --user -U -h -p" ;;
+        upload) opts="--base --branch --dry-run --envelope --expect-patchset --help --max-commits --no-amend --no-author-edit --no-ci-reviewers --override-locks --private --project --public --ready --repo --series --topic --user --wip -C -U -b -h -n -t" ;;
         watch) opts="--envelope --help --user -U -h" ;;
         work-on-patch) opts="--envelope --help --user -U -h" ;;
     esac
