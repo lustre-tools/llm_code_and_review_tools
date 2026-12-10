@@ -45,6 +45,8 @@ def _hermetic_gerrit_env(request, tmp_path_factory, monkeypatch):
     monkeypatch.setenv("GERRIT_URL", TEST_GERRIT_URL)
     monkeypatch.setenv("GERRIT_USER", "test-user")
     monkeypatch.setenv("GERRIT_PASS", "test-pass")
+    # no batch merges: the default list names a live change
+    monkeypatch.setenv("GERRIT_CONFLICTS_BATCH_MERGES", "")
     monkeypatch.setattr(client, "DEFAULT_GERRIT_URL", TEST_GERRIT_URL)
 
 

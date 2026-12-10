@@ -18,6 +18,11 @@ candidate on one stands on both series, the in-flight changes under
 each of its parents. An octopus merge (three or more parents, a test
 build) is ignored. The engine lands such a stack series by series.
 
+A batch merge (an octopus merge change listed in BATCH_MERGES, the next
+-next batch) is ignored the same way, but the target is also landed on
+its commit, as on -next, and the open changes in it rank right below
+the -next ones.
+
 run_conflicts runs the steps in order: open target -> related changes
 and branch tips -> uploaded focus stack -> branch and -next (fetched with that stack)
 -> local focus stack -> candidate selection -> engine -> older parent
@@ -48,16 +53,19 @@ from ..conflict_report import Checked, compact, report, target_tier
 from ..conflicts import (
     MERGE_REASON,
     OCTOPUS,
+    Batch,
     ConflictCheckError,
     ConflictRepoError,
     Patch,
     Repo,
     base_info,
+    batch_merges,
     change_id_lookup,
     change_ref,
     changes_by_commit,
     check_conflicts,
     commit_lookup,
+    read_batches,
 )
 from ..errors import ErrorCode
 from ..parallel import parallel_map
@@ -370,6 +378,16 @@ class _Branch:
     next_branch: str
     queued_ids: set[str]  # Change-Ids queued on a current -next
     heads: dict[str, str]  # branch and -next tips; a missing one left out
+    batches: list[Batch] = field(default_factory=list)
+
+    @property
+    def batched(self) -> dict[int, str]:
+        """The open changes in a batch merge -> its name."""
+        out: dict[int, str] = {}
+        for b in self.batches:
+            for n in b.members:
+                out.setdefault(n, b.name)
+        return out
 
 
 @dataclass
@@ -403,12 +421,16 @@ class _Focus:
         return [p.cn for p in self.stack]
 
 
-def _open_target(client: Any, change: str) -> tuple[int, dict[str, Any]]:
+def _open_target(client: Any, change: str, listed: dict[int, str]
+                 ) -> tuple[int, dict[str, Any]]:
     _base, cn = _cli().GerritCommentsClient.parse_gerrit_url(change)
     target = client.rest.get(f"/changes/{cn}?{_OPTIONS[1:]}")
     if target.get("status") != "NEW":
         raise ConflictRepoError(f"change {cn} is {target.get('status')}; only an open "
                                 "change can be checked")
+    if (name := listed.get(cn)) is not None:
+        raise ConflictRepoError(f"{cn} is {name} (a batch merge); it never lands. Run it on "
+                                f"a change to see whether it lands on {name}.")
     if len(_parents(target)) > 1:
         raise ConflictRepoError(_merge_refusal(client, cn, len(_parents(target))))
     return cn, target
@@ -431,15 +453,18 @@ def _merge_refusal(client: Any, cn: int, parents: int) -> str:
     return f"{cn} is {what}; merges never land. {on_top}"
 
 
-def _related_and_tips(client: Any, repo: Repo, remote: str, cn: int, target: dict[str, Any]
-                      ) -> tuple[list[dict[str, Any]], dict[str, str]]:
-    """The target's related changes and the branch and -next tips, read
-    at once."""
+def _related_and_tips(client: Any, repo: Repo, remote: str, cn: int, target: dict[str, Any],
+                      listed: dict[int, str]
+                      ) -> tuple[list[dict[str, Any]], dict[str, str],
+                                 tuple[list[Batch], list[dict[str, Any]]]]:
+    """The target's related changes, the branch and -next tips and the
+    batch merges (read_batches), read at once."""
     branches = [target["branch"], f"{target['branch']}-next"]
-    related, heads = parallel_map(lambda read: read(), [
+    related, heads, batches = parallel_map(lambda read: read(), [
         lambda: client.rest.get(f"/changes/{cn}/revisions/current/related"),
-        lambda: _branch_tips(client, repo, remote, target["project"], branches)])
-    return (related or {}).get("changes") or [], heads
+        lambda: _branch_tips(client, repo, remote, target["project"], branches),
+        lambda: read_batches(client.rest.get, target["project"], target["branch"], listed)])
+    return (related or {}).get("changes") or [], heads, batches
 
 
 def _branch_tips(client: Any, repo: Repo, remote: str, project: str,
@@ -466,7 +491,7 @@ def _clone(repo_path: str, project: str, gerrit_url: str = "<gerrit-url>") -> tu
 
 
 def _branch(repo: Repo, remote: str, target: dict[str, Any], heads: dict[str, str],
-            refs: dict[str, str]) -> _Branch:
+            refs: dict[str, str], batches: list[Batch]) -> _Branch:
     """Fetch the branch and its -next (`heads`, their tips as Gerrit has
     them), with `refs` ({commit: ref}) in the same fetch: each fetch is
     an SSH connection of seconds. A tip the remote does not deliver (a
@@ -477,6 +502,7 @@ def _branch(repo: Repo, remote: str, target: dict[str, Any], heads: dict[str, st
     next_branch = f"{branch}-next"
     if branch not in heads:
         raise ConflictCheckError(f"{remote} has no branch {branch}")
+    refs = {**refs, **{b.commit: change_ref(b.cn, b.ps) for b in batches}}
     _fetch(repo, remote, {**refs, **{sha: f"refs/heads/{b}" for b, sha in heads.items()}})
     if repo.missing(list(heads.values())):
         heads = repo.branch_tips(remote, [branch, next_branch])
@@ -490,7 +516,7 @@ def _branch(repo: Repo, remote: str, target: dict[str, Any], heads: dict[str, st
     if next_tip and not repo.missing([tip, next_tip]) and repo.is_ancestor(tip, next_tip):
         queue = repo.first_parent_range(tip, next_tip)
         queued_ids = {cid for _subject, cid in repo.messages(queue).values() if cid}
-    return _Branch(repo, remote, project, branch, tip, next_branch, queued_ids, heads)
+    return _Branch(repo, remote, project, branch, tip, next_branch, queued_ids, heads, batches)
 
 
 def _around(get: Any, cn: int, target: dict[str, Any], related: list[dict[str, Any]]
@@ -561,7 +587,8 @@ def _query_step(client: Any, br: _Branch, paths: list[str], own: set[int], with_
     """The open changes on the target's files, plus the --with ones. An
     octopus merge is a test build: never a candidate, never listed."""
     sel.found = {c["_number"]: c for c in query_candidates(
-        client, br.project, br.branch, paths, max_age, frozenset(br.queued_ids), sel.ranks)
+        client, br.project, br.branch, paths, max_age, frozenset(br.queued_ids), sel.ranks,
+        frozenset(sel.batched))
         if c["_number"] not in own and len(_parents(c)) < OCTOPUS}
     sel.forced = set(with_ or []) - own
     sel.skipped = [{"cn": n, "reason": "own stack"} for n in sorted(set(with_ or []) & own)]
@@ -583,7 +610,8 @@ def _tier_step(target: dict[str, Any], queued_ids: set[str], max_age: int, now: 
         if len(_parents(sel.found[n])) > 1:
             sel.skipped.append({"cn": n, "reason": MERGE_REASON})
             continue
-        tier, reason = classify(sel.found[n], target, queued_ids, max_age, now, sel.ranks)
+        tier, reason = classify(sel.found[n], target, queued_ids, max_age, now, sel.ranks,
+                                sel.batched)
         if tier is None and n in sel.forced:
             tier = "other"
         if tier is None:
@@ -628,14 +656,15 @@ def _stacked_step(client: Any, br: _Branch, target: dict[str, Any], own: set[int
     sel.every = {**ancestors, **tiered}
     for n in ancestors:
         if n not in sel.tiers:
-            tier = classify(ancestors[n], target, br.queued_ids, _NEVER_STALE, now, sel.ranks)[0]
+            tier = classify(ancestors[n], target, br.queued_ids, _NEVER_STALE, now, sel.ranks,
+                            sel.batched)[0]
             sel.ancestor_tiers[n] = tier or "other"
     for n in sorted(sel.tiers):
         chain = _stands_on(n, sel.every, owners, merges)
-        if n not in sel.forced and sel.tiers[n] != "frozen":
+        if n not in sel.forced and sel.tiers[n] not in ("frozen", "batch"):
             reason = next(((a, r) for a in chain
                            if (r := classify(sel.every[a], target, br.queued_ids,
-                                             _NEVER_STALE, now, sel.ranks)[1])),
+                                             _NEVER_STALE, now, sel.ranks, sel.batched)[1])),
                           None)
             if reason:
                 sel.skipped.append({"cn": n, "reason": f"stacked on {reason[0]} ({reason[1]})"})
@@ -655,7 +684,7 @@ def _select(client: Any, br: _Branch, target: dict[str, Any], focus: _Focus, ar:
     """query -> drop the own stack -> tier -> drop what stands on a
     change that needs a new patchset -> park "other" without --all."""
     own = set(focus.cns) | {p.cn for p in ar.children} | ar.merges
-    sel = Selection(ranks=ranks)
+    sel = Selection(ranks=ranks, batched=br.batched)
     _query_step(client, br, focus.paths, own, with_, max_age, sel)
     _tier_step(target, br.queued_ids, max_age, now, sel)
     _stacked_step(client, br, target, own, ar.owners, all_, now, sel)
@@ -675,7 +704,8 @@ def _try(client: Any, br: _Branch, focus: _Focus, ar: _Around, sel: Selection,
     return check_conflicts(
         br.repo, br.remote, br.branch, patches, ar.owners, lookup=commit_lookup(get),
         next_branch=br.next_branch, change_lookup=change_id_lookup(get, br.project, br.branch),
-        focus=set(focus.cns), hunks=hunks, pair_with=set(sel.kept), tips=br.heads)
+        focus=set(focus.cns), hunks=hunks, pair_with=set(sel.kept), tips=br.heads,
+        batches=br.batches)
 
 
 def _on_branch(result: dict[str, Any], cn: int) -> dict[str, Any]:
@@ -725,39 +755,47 @@ def _worktree_commit(repo: Repo, target: dict[str, Any]) -> str:
 
 def run_conflicts(client: Any, repo_path: str, change: str, commit: str | None, max_age: int,
                   with_: list[int], all_: bool, hunks: bool | set[int], now: datetime,
-                  ranks: Ranks = DEFAULT_RANKS, worktree: bool = False) -> dict[str, Any]:
+                  ranks: Ranks = DEFAULT_RANKS, worktree: bool = False,
+                  batches: dict[int, str] | None = None) -> dict[str, Any]:
     """Check one change, or a local commit standing in for it, against
     the open changes that touch its files. `worktree`: test the
     checkout's uncommitted edits of the change at HEAD. `hunks`: True for every
     pair's conflict regions, a set of change numbers for those pairs;
     `ranks`: the release hashtags (the command reads them from the
-    environment and the options)."""
-    cn, target = _open_target(client, change)
+    environment and the options); `batches`: the batch merges, by
+    default batch_merges() of the environment."""
+    listed = batch_merges(os.environ) if batches is None else batches
+    cn, target = _open_target(client, change, listed)
     repo, remote = _clone(repo_path, target["project"], getattr(client, "url", None)
                           or "<gerrit-url>")
     if worktree:
         commit = _worktree_commit(repo, target)
-    related, heads = _related_and_tips(client, repo, remote, cn, target)
+    related, heads, (batches_read, batches_skipped) = _related_and_tips(
+        client, repo, remote, cn, target, listed)
     ar = _around(client.rest.get, cn, target, related)
     uploaded = None if commit else _target_stack(client, target, ar.related, ar.owners,
                                                  ar.patchsets, ar.merges)
     br = _branch(repo, remote, target, heads,
-                 {p.commit: change_ref(p.cn, p.ps) for p in uploaded[0]} if uploaded else {})
+                 {p.commit: change_ref(p.cn, p.ps) for p in uploaded[0]} if uploaded else {},
+                 batches_read)
     focus = _focus(client, br, target, commit, ar, uploaded)
     sel = _select(client, br, target, focus, ar, max_age, with_, all_, now, ranks)
     result = _try(client, br, focus, ar, sel, hunks)
 
     on_branch = _on_branch(result, cn)
     outdated, old = _older_parents(focus, ar, cn, on_branch)
-    tiers_of_parents = {n: target_tier(d, br.queued_ids, ranks)
+    tiers_of_parents = {n: target_tier(d, br.queued_ids, ranks, br.batched)
                         for n, d in focus.parents_detail.items()}
     base = base_info(br.repo, {p.cn: p for p in focus.stack}, focus.cns, result["tip"],
                      tiers_of_parents, result,
                      lambda c: (ar.owners.get(c) or ar.patchsets.of.get(c) or (None,))[0])
     uploaded, ps, _ = _current(target)
+    bottom = focus.diff_of.get(focus.stack[0].commit, "")
+    on_batch = next(({"cn": b.cn, "batch": b.name} for b in br.batches
+                     if bottom in b.revisions), None)
     chk = Checked(target, cn, ps, uploaded, focus.stack, [p.cn for p in ar.children],
                   br.queued_ids, result, on_branch, outdated, old, ar.patchsets.current, base,
-                  hunks, focus.parents_detail)
+                  hunks, focus.parents_detail, listed, batches_skipped, on_batch)
     return report(chk, sel, br.next_branch,
                   getattr(client, "username", None) or os.environ.get("GERRIT_USER"))
 

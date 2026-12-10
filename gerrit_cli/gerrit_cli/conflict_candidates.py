@@ -6,7 +6,7 @@ import re
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from fnmatch import fnmatchcase
-from typing import Any, Mapping
+from typing import Any, Collection, Mapping
 from urllib.parse import quote
 
 from .graph.nodes import _LUSTRE_CHANGE_TRAILER_RE
@@ -105,6 +105,8 @@ class Selection:
     skipped: list[dict[str, Any]] = field(default_factory=list)
     needed: set[int] = field(default_factory=set)  # kept and what they stand on
     ranks: Ranks = DEFAULT_RANKS
+    # the open changes in a batch merge -> its name
+    batched: dict[int, str] = field(default_factory=dict)
 
 
 def release_rank(hashtags: list[str], ranks: Ranks = DEFAULT_RANKS) -> int:
@@ -206,9 +208,14 @@ def classify(
     max_age_days: int,
     now: datetime,
     ranks: Ranks = DEFAULT_RANKS,
+    batched: Collection[int] = (),
 ) -> tuple[str | None, str | None]:
+    """`batched`: the open changes in a batch merge, which rank right
+    below the queued ones."""
     if change.get("change_id") in queued_ids:
         return "frozen", None
+    if change.get("_number") in batched:
+        return "batch", None
     blocker = _blocking_reviewer(change)
     if blocker:
         return None, f"Code-Review {blocker[1]} ({blocker[0]})"
@@ -230,18 +237,20 @@ def classify(
 
 
 _FIX_SIDE = {
-    "frozen": {"frozen": "coordinate", "lands-first": "candidate",
+    "frozen": {"frozen": "coordinate", "batch": "candidate", "lands-first": "candidate",
                "same-effort": "candidate", "other": "candidate"},
-    "lands-first": {"frozen": "target", "lands-first": "coordinate",
+    "batch": {"frozen": "target", "batch": "coordinate", "lands-first": "candidate",
+              "same-effort": "candidate", "other": "candidate"},
+    "lands-first": {"frozen": "target", "batch": "target", "lands-first": "coordinate",
                     "same-effort": "candidate", "other": "candidate"},
-    "pending": {"frozen": "target", "lands-first": "target",
+    "pending": {"frozen": "target", "batch": "target", "lands-first": "target",
                 "same-effort": "coordinate", "other": "candidate"},
 }
 
 
 def fix_side(target_tier: str, target_rank: int,
              cand_tier: str, cand_rank: int) -> str:
-    row = _FIX_SIDE[target_tier if target_tier in ("frozen", "lands-first")
+    row = _FIX_SIDE[target_tier if target_tier in ("frozen", "batch", "lands-first")
                     else "pending"]
     if target_tier == "lands-first" and cand_tier == "lands-first":
         if target_rank > cand_rank:
@@ -290,17 +299,20 @@ def _fetch(client: Any, q: str, options: tuple[str, ...] = _OPTIONS) -> list[dic
 
 
 def _lands_anyway(change: dict[str, Any], queued_ids: set[str] | frozenset[str],
-                  ranks: Ranks, need: int | None = None) -> bool:
-    """Ready, queued or release-tagged: a candidate however old."""
+                  ranks: Ranks, need: int | None = None,
+                  batched: Collection[int] = ()) -> bool:
+    """Ready, queued, batched or release-tagged: a candidate however old."""
     return readiness(change, need) == "ready" \
         or change.get("change_id") in queued_ids \
+        or change.get("_number") in batched \
         or release_rank(change.get("hashtags") or [], ranks) > 0
 
 
 def query_candidates(client: Any, project: str, branch: str,
                      paths: list[str], max_age_days: int,
                      queued_ids: set[str] | frozenset[str] = frozenset(),
-                     ranks: Ranks = DEFAULT_RANKS) -> list[dict[str, Any]]:
+                     ranks: Ranks = DEFAULT_RANKS,
+                     batched: Collection[int] = frozenset()) -> list[dict[str, Any]]:
     """The open changes on `paths` updated within max_age_days, and the
     older ones that land anyway. The older ones are read with the votes
     only, then the few that may land in full."""
@@ -319,7 +331,8 @@ def query_candidates(client: Any, project: str, branch: str,
     for ch in (c for page in found[len(batches):] for c in page):
         # a backport needs one +1 fewer; whether it is one takes the
         # commit message
-        if _lands_anyway(ch, queued_ids, ranks, need=1) and ch["_number"] not in maybe:
+        if _lands_anyway(ch, queued_ids, ranks, need=1, batched=batched) \
+                and ch["_number"] not in maybe:
             maybe.append(ch["_number"])
     todo = [n for n in maybe if n not in seen]
 
@@ -330,6 +343,6 @@ def query_candidates(client: Any, project: str, branch: str,
     for page in parallel_map(details, [todo[i:i + _CHANGES_PER_QUERY]
                                        for i in range(0, len(todo), _CHANGES_PER_QUERY)]):
         for ch in page:
-            if _lands_anyway(ch, queued_ids, ranks):
+            if _lands_anyway(ch, queued_ids, ranks, batched=batched):
                 seen.setdefault(ch["_number"], ch)
     return list(seen.values())

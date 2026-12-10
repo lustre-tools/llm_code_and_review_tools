@@ -57,8 +57,9 @@ def group_by_root(entries: list[dict[str, Any]]) -> list[tuple[dict[str, Any], l
     return [(roots[k], children[k]) for k in order]
 
 
-def _tier(tier: str | None, branch: str) -> str:
-    return {"frozen": f"in {branch}-next", "lands-first": "ready to land",
+def _tier(tier: str | None, branch: str, batch: str | None = None) -> str:
+    return {"frozen": f"in {branch}-next", "batch": f"in {batch or 'a batch merge'}",
+            "lands-first": "ready to land",
             "same-effort": "same effort (shared hashtag or topic)",
             "other": "not close to landing"}.get(tier or "", tier or "?")
 
@@ -95,14 +96,15 @@ def _join_by_tier(entries: list[dict[str, Any]], branch: str) -> str:
     parts: list[str] = []
     cns: list[str] = []
     tier = None
+    batch = None
     for e in entries:
-        if cns and e.get("tier") != tier:
-            parts.append(f"{', '.join(cns)} ({_tier(tier, branch)})")
+        if cns and (e.get("tier"), e.get("batch")) != (tier, batch):
+            parts.append(f"{', '.join(cns)} ({_tier(tier, branch, batch)})")
             cns = []
-        tier = e.get("tier")
+        tier, batch = e.get("tier"), e.get("batch")
         cns.append(str(e["cn"]))
     if cns:
-        parts.append(f"{', '.join(cns)} ({_tier(tier, branch)})")
+        parts.append(f"{', '.join(cns)} ({_tier(tier, branch, batch)})")
     return ", ".join(parts)
 
 
@@ -185,7 +187,37 @@ def _header(r: dict[str, Any], s: _Style) -> list[str]:
     elif nx:
         why = nx.get("status", "?") + (f": {nx['reason']}" if nx.get("reason") else "")
         out.append(s(f"{branch}-next: not checked ({why})", "dim"))
+    for name, b in (r.get("batches") or {}).items():
+        out.append(_batch_line(name, b, r.get("patchset"), branch, s))
     return out
+
+
+def _batch_line(name: str, b: dict[str, Any], ps: Any, branch: str, s: _Style) -> str:
+    """The change on a batch merge (on_batches)."""
+    st = b.get("status")
+    if st == "queued":
+        return f"{name}: " + s(f"in {branch}-next already", "green")
+    if st == "clean":
+        return f"{name}: " + s("lands cleanly", "green")
+    if st == "member":
+        what = (f"in it at PS{b['member_ps']}, current PS{ps}" if b.get("member_ps")
+                else "in it already")
+        return f"{name}: " + s(what, "yellow" if b.get("member_ps") else "green")
+    if st == "conflict":
+        with_ = ", ".join(str(w.get("cn")) for w in b.get("with") or [])
+        return f"{name}: " + s("CONFLICTS" + (f" with {with_}" if with_ else "")
+                               + _in_files(b), "red")
+    if st == "batch-does-not-apply":
+        at = b.get("at") or {}
+        why = _in_files(at) or (f": {at['reason']}" if at.get("reason") else "")
+        return s(f"{name}: not checked, the batch does not apply ({at.get('cn', '?')}{why})",
+                 "yellow")
+    if st in ("blocked", "error"):
+        with_ = ", ".join(f"{w.get('cn')}{_in_files(w)}" for w in b.get("with") or [])
+        return f"{name}: " + s(_status(b) + (f"; it conflicts with {with_}" if with_ else ""),
+                               "red")
+    why = (st or "?") + (f": {b['reason']}" if b.get("reason") else "")
+    return s(f"{name}: not checked ({why})", "dim")
 
 
 def _merge_line(m: dict[str, Any]) -> str:
@@ -245,6 +277,9 @@ def _own_stack(r: dict[str, Any], s: _Style) -> list[str]:
     stack = r.get("own_stack") or {}
     for kind in ("parents", "children"):
         for m in stack.get(kind) or []:
+            if m.get("batch"):
+                out.append(s(f"on {m['batch']} ({m.get('cn')}; never lands)", "dim"))
+                continue
             if m.get("merge"):
                 out.append(s(_merge_line(m), "dim"))
                 continue
@@ -277,7 +312,7 @@ def _collisions(r: dict[str, Any], s: _Style) -> list[str]:
         subject = root.get("subject") or "(collides only through the changes stacked on it)"
         out.append(s("✗ ", "red") + s(str(cn), "bold", "red") + f"  {subject}"
                    + s(f"  {root.get('owner', '?')}", "dim"))
-        out.append(f"    {_tier(root.get('tier'), branch)}{_tags(root)} · "
+        out.append(f"    {_tier(root.get('tier'), branch, root.get('batch'))}{_tags(root)} · "
                    f"{_landing(ref.get('landing'), cn)}")
         files = ref.get("files") if not root.get("synthesized") else sorted(
             {f for k in kids for f in k.get("files") or []})
@@ -307,7 +342,7 @@ def _silent(r: dict[str, Any], s: _Style) -> list[str]:
         out.append(s("! ", "yellow") + s(str(e["cn"]), "bold")
                    + (f"  {e['subject']}" if e.get("subject") else "")
                    + (s(f"  {e['owner']}", "dim") if e.get("owner") else ""))
-        out.append(f"    {_tier(e.get('tier'), branch)}{_tags(e)}")
+        out.append(f"    {_tier(e.get('tier'), branch, e.get('batch'))}{_tags(e)}")
         for x in e.get("silent") or []:
             out.append(f"    {x.get('check')} in {x.get('file')}: {x.get('what')}")
         out.append(f"    who moves: {_who_moves(e, e['cn'], target)}")
@@ -322,7 +357,8 @@ def _watch(r: dict[str, Any], s: _Style) -> list[str]:
     out = ["", s("WATCH  merge cleanly but edit the same function", "bold")]
     for e in entries:
         out.append(s("~ ", "yellow") + s(str(e["cn"]), "bold") + f"  {e.get('subject', '')}"
-                   + s(f"  {e.get('owner', '?')} · {_tier(e.get('tier'), branch)}{_tags(e)}", "dim"))
+                   + s(f"  {e.get('owner', '?')} · {_tier(e.get('tier'), branch, e.get('batch'))}"
+                     f"{_tags(e)}", "dim"))
         for sf in e.get("same_function") or []:
             out.append(f"    {', '.join(sf.get('functions') or [])} in {sf.get('file')}")
     return out

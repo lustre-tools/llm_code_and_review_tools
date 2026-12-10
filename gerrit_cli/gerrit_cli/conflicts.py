@@ -58,7 +58,7 @@ from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Mapping
 from urllib.parse import quote
 
 from .parallel import parallel_map
@@ -92,6 +92,11 @@ _PLAIN_DIFF = ("-c", "core.quotePath=false", "-c", "diff.interHunkContext=0",
 # test build, whose parents are not followed
 MERGE_REASON = "merge: never lands"
 OCTOPUS = 3
+_WALK_DEPTH = 200
+BATCH_ENV = "GERRIT_CONFLICTS_BATCH_MERGES"
+# octopus merge changes that build the next batch for <branch>-next:
+# change -> name. Changes are tested against them and stack on them.
+BATCH_MERGES = {72334: "master-next-next"}
 
 
 class ConflictCheckError(Exception):
@@ -171,6 +176,106 @@ def change_id_lookup(get: Callable[[str], Any], project: str, branch: str,
                 found[change.get("change_id", "")] = change.get("_number", 0)
         return found
     return change_lookup
+
+
+def batch_merges(env: Mapping[str, str]) -> dict[int, str]:
+    """BATCH_MERGES, or the `CHANGE=NAME,...` list in BATCH_ENV when it
+    is set (empty: none)."""
+    raw = env.get(BATCH_ENV)
+    if raw is None:
+        return dict(BATCH_MERGES)
+    out: dict[int, str] = {}
+    for item in (x.strip() for x in raw.split(",")):
+        if not item:
+            continue
+        cn, sep, name = (x.strip() for x in item.partition("="))
+        if not sep or not cn.isdigit() or not name:
+            raise ConflictRepoError(f"{BATCH_ENV}: {item!r} is not CHANGE=NAME")
+        out[int(cn)] = name
+    return out
+
+
+@dataclass
+class Batch:
+    """An open batch merge, as Gerrit has it."""
+    cn: int
+    ps: int
+    name: str
+    commit: str
+    revisions: frozenset[str]
+    # the open changes in it -> the older patchset it has of one, None
+    # when it has the current one
+    members: dict[int, int | None]
+    # the in-flight series under its parents, in landing order: each
+    # bottom first, [(change, its commit in the batch)]
+    series: list[list[tuple[int, str]]] = field(default_factory=list)
+
+
+def read_batches(get: Callable[[str], Any], project: str, branch: str,
+                 listed: dict[int, str]) -> tuple[list[Batch], list[dict[str, Any]]]:
+    """(the listed batch merges open on `branch`, the others with the
+    reason). Its members are the in-flight series under its parents,
+    found in its related changes (Gerrit walks every parent), down to a
+    landed change: a merge in a series stands for the series under its
+    own parents, which come first."""
+    batches: list[Batch] = []
+    skipped: list[dict[str, Any]] = []
+    for cn, name in sorted(listed.items()):
+        try:
+            change = get(f"/changes/{cn}?o=ALL_REVISIONS") or {}
+        except Exception:  # not found, or not visible
+            change = {}
+        where = (change.get("project"), change.get("branch"))
+        why = ""
+        if not change.get("current_revision"):
+            why = "not found"
+        elif change.get("status") != "NEW":
+            why = (change.get("status") or "?").lower()
+        elif where != (project, branch):
+            why = f"on {where[0]} {where[1]}"
+        if why:
+            skipped.append({"cn": cn, "name": name, "reason": why})
+            continue
+        sha = change["current_revision"]
+        try:
+            related = (get(f"/changes/{cn}/revisions/current/related") or {}) \
+                .get("changes") or []
+        except Exception as e:  # its members are unknown
+            skipped.append({"cn": cn, "name": name, "reason": f"related changes: {e}"})
+            continue
+        by_sha = {e["commit"]["commit"]: e for e in related}
+        members: dict[int, int | None] = {}
+        series: list[list[tuple[int, str]]] = []
+
+        walked: set[str] = set()
+
+        def walk(head: str, depth: int) -> None:
+            chain: list[tuple[int, str]] = []
+            while (e := by_sha.get(head)) is not None and head not in walked \
+                    and depth < _WALK_DEPTH:
+                walked.add(head)
+                parents = [p.get("commit", "") for p in e["commit"].get("parents") or []]
+                if len(parents) > 1:
+                    for p in parents:
+                        walk(p, depth + 1)
+                    break
+                n = e.get("_change_number", 0)
+                # a landed change (cherry-picked before its parent) is no
+                # member, the open ones below it are
+                if e.get("status") == "NEW" and n not in members:
+                    ps = e.get("_revision_number", 0)
+                    members[n] = None if ps == e.get("_current_revision_number") else ps
+                    chain.append((n, head))
+                head = parents[0] if parents else ""
+            if chain:
+                series.append(chain[::-1])
+
+        own = by_sha.get(sha)
+        for p in (own["commit"].get("parents") or []) if own else []:
+            walk(p.get("commit", ""), 0)
+        batches.append(Batch(cn, change["revisions"][sha]["_number"], name, sha,
+                             frozenset(change.get("revisions") or {}), members, series))
+    return batches, skipped
 
 
 class Repo:
@@ -495,6 +600,7 @@ def check_conflicts(
     hunks: bool | set[int] = False,
     pair_with: set[int] | None = None,
     tips: dict[str, str] | None = None,
+    batches: list[Batch] | None = None,
 ) -> dict[str, Any]:
     """Trial-merge `patches` against the fetched tip of `branch` and
     against each other.
@@ -513,7 +619,8 @@ def check_conflicts(
     it; `change_lookup` turns the Change-Ids of the queued patches the
     changes collide with into change numbers. `tips` are the branch and
     next_branch tips already read (a missing branch left out); without
-    them they are read from the remote.
+    them they are read from the remote. Each of `batches` (read_batches)
+    is checked like next_branch ("batches").
     """
     say = log or (lambda _msg: None)
     workers = workers or min(8, os.cpu_count() or 2)
@@ -528,6 +635,10 @@ def check_conflicts(
         missing = repo.missing(list(heads.values()) + [p.commit for p in patches])
         refs = [f"refs/heads/{b}" for b, sha in heads.items() if sha in missing]
         refs += [change_ref(p.cn, p.ps) for p in patches if p.commit in missing]
+        batches = batches or []
+        if batches:
+            missing |= repo.missing([b.commit for b in batches])
+        refs += [change_ref(b.cn, b.ps) for b in batches if b.commit in missing]
         if refs:
             say(f"fetching {len(refs)} ref(s)")
             repo.fetch_refs(remote, refs)
@@ -554,6 +665,8 @@ def check_conflicts(
             pairs, tried, errors = _check_pairs(repo, st, own_by_cn, workers)
         queue = (_check_next(repo, st, branch, tip, next_branch, next_tip, change_lookup, workers)
                  if next_branch and next_tip else None)
+        batched = [_check_batch(repo, st, branch, tip, next_tip, b, workers)
+                   for b in batches]
 
     for cn, res in st.results.items():
         if cn in st.under:
@@ -593,6 +706,8 @@ def check_conflicts(
         say(f"{next_branch}: " + (", ".join(f"{n} {s}" for s, n in sorted(counts.items()))
                                    or queue.get("skipped", "nothing to try")))
         out["next"] = queue
+    if batched:
+        out["batches"] = batched
     return out
 
 
@@ -868,43 +983,9 @@ def _check_next(repo: Repo, st: _State, branch: str, tip: str, name: str, next_t
     # change -> its commit in the queue
     queued = {cn: queued_ids[cid] for cn in st.base
               if (cid := info.get(st.patches[cn].commit, ("", ""))[1]) in queued_ids}
-    results: dict[int, dict[str, Any]] = {cn: {"status": "queued"} for cn in queued}
-    todo = [cn for cn in st.applied if cn not in queued]
-    own = {cn: [z for z in st.stack[cn] if z not in queued] for cn in todo}
+    results = _land_on(repo, st, next_tip, {cn: {"status": "queued"} for cn in queued},
+                       workers)
     touched = repo.changed_files({c: (queue[i - 1] if i else tip) for i, c in enumerate(queue)})
-    applied: dict[int, str] = {}
-
-    def one(cn: int) -> tuple[int, _Pick | None, int | None]:
-        prefix = own[cn][:-1]
-        k = _split(own.get, prefix)
-        for z in prefix[k - 1:k] + prefix[k:]:
-            if z not in applied:
-                return cn, None, z
-        cur = applied[prefix[k - 1]] if k else next_tip
-        for z in prefix[k:]:
-            pick = repo.pick(cur, st.patches[z].commit, st.base[z])
-            if not pick.ok:
-                return cn, pick, z
-            cur = pick.commit
-        return cn, repo.pick(cur, st.patches[cn].commit, st.base[cn]), None
-
-    levels: dict[int, list[int]] = defaultdict(list)
-    for cn in todo:
-        levels[len(own[cn])].append(cn)
-    with ThreadPoolExecutor(workers) as pool:
-        for depth in sorted(levels):
-            for cn, pick, at in pool.map(one, sorted(levels[depth])):
-                if pick is None:
-                    results[cn] = {"status": "blocked", "by": _blocked_by(results, at)}
-                elif pick.ok:
-                    applied[cn] = pick.commit
-                    results[cn] = {"status": "clean"}
-                elif pick.status == "conflict":
-                    results[cn] = {"status": "conflict", "files": list(pick.files)}
-                    if at is not None:
-                        results[cn]["merge_conflict"] = {"at": at, "files": list(pick.files)}
-                else:
-                    results[cn] = {"status": "error", "reason": pick.detail[:300]}
 
     def lands_on(i: int, cn: int) -> bool | None:
         """Does cn apply with the queue cut after commit i? The queued
@@ -952,6 +1033,155 @@ def _check_next(repo: Repo, st: _State, branch: str, tip: str, name: str, next_t
                                "commit": queue[i], "position": i + 1}
     return {"branch": name, "tip": next_tip, "ahead": len(queue),
             "results": {str(cn): results[cn] for cn in sorted(results)}}
+
+
+def _land_on(repo: Repo, st: _State, onto: str, done: dict[int, dict[str, Any]],
+             workers: int) -> dict[int, dict[str, Any]]:
+    """`done` and the result of each other change that lands on the
+    branch, landed on `onto` with the changes of its stack not in
+    `done`, which are there already."""
+    results = dict(done)
+    todo = [cn for cn in st.applied if cn not in done]
+    own = {cn: [z for z in st.stack[cn] if z not in done] for cn in todo}
+    applied: dict[int, str] = {}
+
+    def one(cn: int) -> tuple[int, _Pick | None, int | None]:
+        prefix = own[cn][:-1]
+        k = _split(own.get, prefix)
+        for z in prefix[k - 1:k] + prefix[k:]:
+            if z not in applied:
+                return cn, None, z
+        cur = applied[prefix[k - 1]] if k else onto
+        for z in prefix[k:]:
+            pick = repo.pick(cur, st.patches[z].commit, st.base[z])
+            if not pick.ok:
+                return cn, pick, z
+            cur = pick.commit
+        return cn, repo.pick(cur, st.patches[cn].commit, st.base[cn]), None
+
+    levels: dict[int, list[int]] = defaultdict(list)
+    for cn in todo:
+        levels[len(own[cn])].append(cn)
+    with ThreadPoolExecutor(workers) as pool:
+        for depth in sorted(levels):
+            for cn, pick, at in pool.map(one, sorted(levels[depth])):
+                if pick is None:
+                    results[cn] = {"status": "blocked", "by": _blocked_by(results, at)}
+                elif pick.ok:
+                    applied[cn] = pick.commit
+                    results[cn] = {"status": "clean"}
+                elif pick.status == "conflict":
+                    results[cn] = {"status": "conflict", "files": list(pick.files)}
+                    if at is not None:
+                        results[cn]["merge_conflict"] = {"at": at, "files": list(pick.files)}
+                else:
+                    results[cn] = {"status": "error", "reason": pick.detail[:300]}
+    return results
+
+
+def _check_batch(repo: Repo, st: _State, branch: str, tip: str, next_tip: str | None,
+                 batch: Batch, workers: int) -> dict[str, Any]:
+    """Land each change on a batch merge as it would land: on
+    <branch>-next (the branch when it has none or it is stale), the
+    batch's members not in it picked on top, series by series, then the
+    change's stack bar the members. A member that does not apply there
+    leaves nothing to check ("does_not_apply"); a change queued in -next
+    is there already ("queued"). A change that does not apply names the
+    members it conflicts with ("with"): each tried with only the members
+    it and the change stand on below it."""
+    out: dict[str, Any] = {"name": batch.name, "cn": batch.cn, "ps": batch.ps,
+                           "tip": batch.commit}
+    if batch.commit in repo.missing([batch.commit]):
+        return {**out, "skipped": f"could not fetch {batch.name} ({batch.cn})"}
+    onto, queued = tip, set()
+    if next_tip and repo.is_ancestor(tip, next_tip):
+        onto = next_tip
+        queued = {cid for _s, cid in repo.messages(repo.first_parent_range(tip, next_tip))
+                  .values() if cid}
+        out["onto"] = f"{branch}-next"
+    else:
+        out["onto"] = branch
+    commits = [c for chain in batch.series for _n, c in chain]
+    info = repo.messages(commits)
+    base = {c: (ps or [""])[0] for c, ps in repo.parents(commits).items()}
+    series = [[(n, c) for n, c in chain if info.get(c, ("", ""))[1] not in queued]
+              for chain in batch.series]
+    series = [chain for chain in series if chain]
+    done: dict[int, dict[str, Any]] = {}
+    for cn in st.patches:
+        if cn in batch.members:
+            old = batch.members[cn]
+            done[cn] = {"status": "member", **({"member_ps": old} if old else {})}
+    if queued:
+        ids = repo.messages([st.patches[cn].commit for cn in st.base if cn not in done])
+        for cn in st.base:
+            if cn not in done and ids.get(st.patches[cn].commit, ("", ""))[1] in queued:
+                done[cn] = {"status": "queued"}
+    cur = onto
+    for n, c in (x for chain in series for x in chain):
+        pick = repo.pick(cur, c, base.get(c, ""))
+        if not pick.ok:
+            out["does_not_apply"] = {"cn": n, "files": list(pick.files)} \
+                if pick.status == "conflict" else {"cn": n, "reason": pick.detail[:300]}
+            out["results"] = {str(cn): done[cn] for cn in sorted(done)}
+            return out
+        cur = pick.commit
+    out["lands"] = [n for chain in series for n, _c in chain]
+    results = _land_on(repo, st, cur, done, workers)
+    touched = repo.changed_files({c: base.get(c, "") for chain in series for _n, c in chain})
+
+    def lands_after(prefix: list[tuple[int, str]], cn: int) -> bool | None:
+        """Does cn's stack land on `onto` with `prefix` picked first?
+        None when the prefix does not."""
+        at = onto
+        for _n, c in prefix:
+            pick = repo.pick(at, c, base.get(c, ""))
+            if not pick.ok:
+                return None
+            at = pick.commit
+        for z in st.stack[cn]:
+            if z in done:
+                continue
+            pick = repo.pick(at, st.patches[z].commit, st.base[z])
+            if not pick.ok:
+                return False
+            at = pick.commit
+        return True
+
+    order = [x for chain in series for x in chain]
+    commit_of = dict(order)
+    below_of: dict[str, set[int]] = {}
+
+    def below(c: str) -> set[int]:
+        """The picked members whose commit `c` stands on."""
+        if c not in below_of:
+            below_of[c] = {n for n, d in order if d != c and repo.is_ancestor(d, c)}
+        return below_of[c]
+
+    def culprits(cn: int) -> tuple[int, list[dict[str, Any]]]:
+        files = set(results[cn]["files"])
+        mine: set[int] = set()
+        for z in st.stack[cn]:
+            if z in commit_of:
+                mine |= {z} | below(commit_of[z])
+        found = []
+        for n, c in order:
+            if n in mine or not touched.get(c, set()) & files:
+                continue
+            need = mine | below(c)
+            if lands_after([x for x in order if x[0] in need], cn) and lands_after(
+                    [x for x in order if x[0] in need | {n}], cn) is False:
+                found.append({"cn": n, "files": sorted(touched[c] & files)})
+        return cn, found
+
+    failing = [cn for cn, r in results.items()
+               if r["status"] == "conflict" and "merge_conflict" not in r]
+    with ThreadPoolExecutor(workers) as pool:
+        for cn, found in pool.map(culprits, failing):
+            if found:
+                results[cn]["with"] = found
+    out["results"] = {str(cn): results[cn] for cn in sorted(results)}
+    return out
 
 
 def _check_pairs(repo: Repo, st: _State, own: dict[int, set[str]],
@@ -1191,7 +1421,7 @@ def base_info(repo: Repo, patches: dict[int, Patch], focus_stack: list[int],
     for r in roots:
         mb = repo.merge_base(r, tip)
         behind = max(behind, repo.count(f"{mb}..{tip}") if mb else 0)
-    moves = any(p.get("tier") in ("frozen", "lands-first") for p in below)
+    moves = any(p.get("tier") in ("frozen", "batch", "lands-first") for p in below)
     return {"on_branch": on_branch, "behind": behind, "parents": below,
             "rebase": "would move ready/queued parents" if moves else "possible"}
 

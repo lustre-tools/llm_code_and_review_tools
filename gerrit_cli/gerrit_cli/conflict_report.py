@@ -10,13 +10,13 @@ input first (commands/conflicts.py).
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Collection
 
 from .conflict_candidates import DEFAULT_RANKS, Ranks, Selection, fix_side, readiness, \
     release_rank
 from .conflicts import Patch, own_stack
 
-TIER_ORDER = {"frozen": 0, "lands-first": 1, "same-effort": 2, "other": 3}
+TIER_ORDER = {"frozen": 0, "batch": 1, "lands-first": 2, "same-effort": 3, "other": 4}
 
 
 def owner_name(change: dict[str, Any]) -> str:
@@ -33,10 +33,12 @@ def is_mine(change: dict[str, Any], me: str | None) -> bool | None:
 
 
 def target_tier(change: dict[str, Any], queued_ids: set[str],
-                ranks: Ranks = DEFAULT_RANKS) -> str:
+                ranks: Ranks = DEFAULT_RANKS, batched: Collection[int] = ()) -> str:
     """A target's own tier (the fix_side row)."""
     if change.get("change_id") in queued_ids:
         return "frozen"
+    if change.get("_number") in batched:
+        return "batch"
     if readiness(change) == "ready" or release_rank(change.get("hashtags") or [], ranks) > 0:
         return "lands-first"
     return "pending"
@@ -60,6 +62,9 @@ class Checked:
     base: dict[str, Any]  # base_info
     hunks: bool | set[int]
     parents_detail: dict[int, dict[str, Any]] = field(default_factory=dict)
+    batch_merges: dict[int, str] = field(default_factory=dict)  # as listed
+    batches_skipped: list[dict[str, Any]] = field(default_factory=list)
+    on_batch: dict[str, Any] | None = None  # the batch merge the stack sits on
 
     @property
     def landed(self) -> bool:
@@ -75,12 +80,35 @@ def on_next(result: dict[str, Any], cn: int, next_branch: str) -> dict[str, Any]
     return nxt["results"].get(str(cn)) or {"status": "not-tried"}
 
 
+def on_batches(result: dict[str, Any], cn: int) -> dict[str, dict[str, Any]]:
+    """The change's result on each batch merge, by name."""
+    out: dict[str, dict[str, Any]] = {}
+    for b in result.get("batches") or []:
+        e: dict[str, Any] = {"cn": b["cn"], "ps": b["ps"]}
+        res = (b.get("results") or {}).get(str(cn))
+        if "skipped" in b:
+            e.update({"status": "skipped", "reason": b["skipped"]})
+        elif "does_not_apply" in b and res is None:
+            e.update({"status": "batch-does-not-apply", "at": b["does_not_apply"]})
+        else:
+            e.update(res or {"status": "not-tried"})
+            # blocked by a stack member: the members that one conflicts with
+            by = (b.get("results") or {}).get(str(e.get("by"))) or {}
+            if e["status"] == "blocked" and by.get("with"):
+                e["with"] = by["with"]
+        out[b["name"]] = e
+    return out
+
+
 def _change_info(n: int, change: dict[str, Any], tier: str, ranks: Ranks,
-                 me: str | None = None) -> dict[str, Any]:
-    return {"cn": n, "owner": owner_name(change), "mine": is_mine(change, me), "tier": tier,
-            "readiness": readiness(change),
-            "release_hashtags": sorted(h for h in change.get("hashtags") or []
-                                       if release_rank([h], ranks) > 0)}
+                 me: str | None = None, batch: str | None = None) -> dict[str, Any]:
+    out = {"cn": n, "owner": owner_name(change), "mine": is_mine(change, me), "tier": tier,
+           "readiness": readiness(change),
+           "release_hashtags": sorted(h for h in change.get("hashtags") or []
+                                      if release_rank([h], ranks) > 0)}
+    if tier == "batch" and batch:
+        out["batch"] = batch
+    return out
 
 
 def pair_entry(pair: dict[str, Any], sel: Selection, t_tier: str,
@@ -97,7 +125,7 @@ def pair_entry(pair: dict[str, Any], sel: Selection, t_tier: str,
     m_tier = sel.tiers.get(mover) or sel.ancestor_tiers.get(mover, "other")
     ours = (parents or {}).get(pair.get("own_via"))
     if ours is not None:
-        t_tier = target_tier(ours, queued_ids, sel.ranks)
+        t_tier = target_tier(ours, queued_ids, sel.ranks, sel.batched)
         t_rank = release_rank(ours.get("hashtags") or [], sel.ranks)
     sha = c.get("current_revision") or ""
     e: dict[str, Any] = {
@@ -105,7 +133,9 @@ def pair_entry(pair: dict[str, Any], sel: Selection, t_tier: str,
         "ps": ((c.get("revisions") or {}).get(sha) or {}).get("_number", 0),
         "subject": c.get("subject", ""), "owner": owner_name(c),
         "owner_username": (c.get("owner") or {}).get("username"), "mine": is_mine(c, me),
-        "tier": sel.tiers[n], "readiness": readiness(c),
+        "tier": sel.tiers[n],
+        **({"batch": sel.batched[n]} if sel.tiers[n] == "batch" else {}),
+        "readiness": readiness(c),
         "hashtags": sorted(c.get("hashtags") or []),
         "fix_side": fix_side(t_tier, t_rank, m_tier,
                              release_rank(sel.every[mover].get("hashtags") or [], sel.ranks)),
@@ -115,9 +145,11 @@ def pair_entry(pair: dict[str, Any], sel: Selection, t_tier: str,
     e["via"] = pair["via"]
     e["own_via"] = pair.get("own_via")
     if mover != n:
-        e["via_change"] = _change_info(mover, sel.every[mover], m_tier, sel.ranks, me)
+        e["via_change"] = _change_info(mover, sel.every[mover], m_tier, sel.ranks, me,
+                                       sel.batched.get(mover))
     if ours is not None:
-        e["own_via_change"] = _change_info(pair["own_via"], ours, t_tier, sel.ranks, me)
+        e["own_via_change"] = _change_info(pair["own_via"], ours, t_tier, sel.ranks, me,
+                                           sel.batched.get(pair["own_via"]))
     e["silent"] = pair["silent"]
     if pair.get("same_function"):
         e["same_function"] = pair["same_function"]
@@ -163,7 +195,8 @@ def _buckets(chk: Checked, sel: Selection, t_tier: str, t_rank: int,
         elif "error" in landing:
             b.errors.append({"cn": e["cn"], "reason": "trial merge failed"})
         elif pair["silent"]:
-            keys = ("cn", "commit", "ps", "tier", "fix_side", "silent", "same_function")
+            keys = ("cn", "commit", "ps", "tier", "batch", "fix_side", "silent",
+                    "same_function")
             b.silent_only.append({k: e[k] for k in keys if k in e})
         elif "same_function" in e:
             b.watch.append(e)
@@ -216,7 +249,8 @@ def report(chk: Checked, sel: Selection, next_branch: str, me: str | None) -> di
     target, cn, landed = chk.target, chk.cn, chk.landed
     hashtags = target.get("hashtags") or []
     ranks = sel.ranks
-    t_tier, t_rank = target_tier(target, chk.queued_ids, ranks), release_rank(hashtags, ranks)
+    t_tier = target_tier(target, chk.queued_ids, ranks, sel.batched)
+    t_rank = release_rank(hashtags, ranks)
     b = _buckets(chk, sel, t_tier, t_rank, me)
     tried = {pair["other"] for pair in chk.result["focus_pairs"]}
     notes = [f"hunks-for {n}: not a tried candidate"
@@ -237,6 +271,7 @@ def report(chk: Checked, sel: Selection, next_branch: str, me: str | None) -> di
         "tier_of_target": t_tier,
         "release_hashtags": sorted(h for h in hashtags if release_rank([h], ranks) > 0),
         "ranks": ranks.as_dict(),
+        "batch_merges": {str(n): name for n, name in sorted(chk.batch_merges.items())},
         "project": target["project"],
         "branch": target["branch"],
         "tip": chk.result["tip"],
@@ -246,11 +281,15 @@ def report(chk: Checked, sel: Selection, next_branch: str, me: str | None) -> di
         out.update(_rebase_info(chk))
     if chk.outdated is not None:
         out["outdated_parent"] = chk.outdated
+    stack = own_stack(chk.result, focus_stack, chk.children, chk.old)
+    if chk.on_batch is not None:
+        stack["parents"].insert(0, chk.on_batch)
     out.update({
         "base": chk.base,
         "on_branch": chk.on_branch,
         "on_next": on_next(chk.result, cn, next_branch),
-        "own_stack": own_stack(chk.result, focus_stack, chk.children, chk.old),
+        "batches": on_batches(chk.result, cn),
+        "own_stack": stack,
         "conflicts": b.conflicts if landed else None,
     })
     out.update({
@@ -271,15 +310,18 @@ def report(chk: Checked, sel: Selection, next_branch: str, me: str | None) -> di
     })
     if notes:
         out["notes"] = notes
+    if chk.batches_skipped:
+        out["batches_skipped"] = chk.batches_skipped
     return out
 
 
 SUBJECT_MAX = 70
 ORDERS = {"landing": ("target_first", "candidate_first")}
 # full-only top-level keys: hashes, and what branch already says
-_FULL_ONLY = ("commit", "tested_commit", "project", "tip")
+_FULL_ONLY = ("commit", "tested_commit", "project", "tip", "batches_skipped")
 _COUNTED = ("already_conflicting", "clean")
-_ENTRY_KEYS = ("cn", "subject", "owner", "mine", "tier", "readiness", "fix_side", "files")
+_ENTRY_KEYS = ("cn", "subject", "owner", "mine", "tier", "batch", "readiness", "fix_side",
+               "files")
 
 
 def _short(subject: str) -> str:
@@ -305,7 +347,8 @@ def compact_entry(e: dict[str, Any], ranks: Ranks = DEFAULT_RANKS,
             out[key] = e[key]
         if e.get(f"{key}_change"):
             out[f"{key}_change"] = {k: e[f"{key}_change"][k]
-                                    for k in ("cn", "owner", "mine", "tier")}
+                                    for k in ("cn", "owner", "mine", "tier", "batch")
+                                    if k in e[f"{key}_change"]}
     for key in ("silent", "same_function", "forced", "hunks"):
         if e.get(key) and (key != "same_function" or same_function):
             out[key] = e[key]
