@@ -42,10 +42,11 @@
 
 # [run]
 # post = false                        # false
-# lenses = false                      # on for claude in full mode, else
-#                                     # off; see "Lens reviews"
-# lens-model = "opus"                 # the review's model
-# lens-effort = "high"                # medium
+# lenses = false                      # on in full mode (not cursor), off
+#                                     # for light and --github; see
+#                                     # "Lens reviews"
+# lens-model = "opus"                 # the review's model (agy: flash)
+# lens-effort = "high"                # medium (claude, codex)
 
 # [chat]
 # model = "opus"

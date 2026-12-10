@@ -452,8 +452,9 @@ class BatchConfig:
     # Review a commit with Lustre-change: trailers, or a change off
     # upstream master that matches one on master, as a backport
     backport: bool = False
-    # claude, full mode: five lens subagents feed the reviewer
-    # (lenses.py); lens_model None means the review's own model
+    # full mode: five lenses feed the reviewer (lenses.py), as
+    # subagents on claude and agy and run by lreview for the other
+    # agents; lens_model None means the review's own model
     lenses: bool = False
     lens_model: Optional[str] = None
     lens_effort: Optional[str] = None
@@ -511,8 +512,10 @@ class BatchConfig:
                                         self.lens_model, self.lens_effort)
             if err:
                 raise ValueError(err)
-            if self.agent == "claude":
-                validate_selection("claude", self.lens_model, self.lens_effort)
+            if self.agent != "agy":
+                validate_selection(self.agent,
+                                   self.lens_model or self.model,
+                                   self.lens_effort)
         if self.jobs < 1:
             raise ValueError(f"jobs must be >= 1, got {self.jobs}")
         if self.validate is not None:
@@ -810,6 +813,152 @@ def lens_env(config: BatchConfig) -> dict:
     if not config.lenses or config.agent != "claude":
         return {}
     return dict(LENS_ENV)
+
+
+def external_lenses(config: BatchConfig) -> bool:
+    """Whether lreview runs this review's lenses itself (run_lenses):
+    the agent has no subagent lreview can define."""
+    from .lenses import NATIVE_LENS_AGENTS
+    return config.lenses and config.agent not in NATIVE_LENS_AGENTS
+
+
+def lenses_mid_review(config: BatchConfig) -> bool:
+    """Whether the reviewer stops after TASK 1C for lreview to run the
+    lenses on its list, and is then resumed (codex, cursor).  The other
+    external agents get their lenses before the reviewer starts."""
+    from .lenses import RESUME_LENS_AGENTS
+    return config.lenses and config.agent in RESUME_LENS_AGENTS
+
+
+def resume_id(agent: str, log_path: Path) -> Optional[str]:
+    """The session to resume a review in: codex's thread id from its
+    thread.started event, else parse_session_id."""
+    if agent != "codex":
+        return parse_session_id(log_path)
+    try:
+        with open(log_path, errors="replace") as f:
+            for line in f:
+                if '"thread.started"' not in line:
+                    continue
+                try:
+                    obj = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(obj, dict) and obj.get("thread_id"):
+                    return obj["thread_id"]
+    except OSError:
+        pass
+    return None
+
+
+def _add_usage(total: tuple, more: tuple) -> tuple:
+    tokens, cost = total
+    if more[0]:
+        tokens = (tokens or 0) + more[0]
+    if more[1] is not None:
+        cost = (cost or 0) + more[1]
+    return tokens, cost
+
+
+# The lenses lreview runs get at most this share of the review's
+# timeout; the reviewer has the rest.
+LENS_TIMEOUT_SHARE = 0.5
+
+
+def lens_log_path(log_path: Path, lens: str) -> Path:
+    """A lens's log beside the review's, named so that nothing taking
+    kreview-*.log picks it up."""
+    return log_path.with_suffix(f".lens-{lens}.jsonl")
+
+
+def run_lenses(config: BatchConfig, change, worktree_dir: Path,
+               log_path: Path, extra_env: dict,
+               changes: Optional[str] = None) -> tuple:
+    """Run the five lenses at once, each a headless run of the review's
+    agent that writes its LENS file in the worktree, and wait for them.
+    changes is the reviewer's TASK 1C list, when it wrote one.  A lens
+    that fails or runs out of time leaves no file; the reviewer is told
+    to go on without it.  Returns the lenses' (tokens, cost), either
+    possibly None."""
+    from .lenses import (LENS_OUTPUT_DIR, LENSES, commit_diff,
+                         external_lens_prompt)
+    spec = get_agent(config.agent)
+    (worktree_dir / LENS_OUTPUT_DIR).mkdir(exist_ok=True)
+    diff = commit_diff(worktree_dir)
+    on_stdin = config.agent in ("codex", "cursor")
+    timeout = max(1.0, config.timeout * LENS_TIMEOUT_SHARE)
+
+    def one(lens: str) -> tuple:
+        lens_log = lens_log_path(log_path, lens)
+        prompt = external_lens_prompt(lens, config.prompts_dir,
+                                      worktree_dir, diff, changes)
+        stdin_path = None
+        if on_stdin:
+            stdin_path = lens_log.with_suffix(".prompt.md")
+            stdin_path.write_text(prompt)
+        cmd = spec.build_cmd(
+            config.lens_model or config.model, config.lens_effort,
+            config.agent_args, prompt, lean=config.lean,
+            prompt_on_stdin=on_stdin,
+            allowed_tools=expand_allowed_tools(config, worktree_dir),
+            denied_tools=config.denied_tools, worktree=worktree_dir)
+        try:
+            rc = _run_agent(cmd, worktree_dir, lens_log, timeout,
+                            extra_env, stdin_path)
+            outcome = "done" if rc == 0 else f"exited {rc}"
+        except subprocess.TimeoutExpired:
+            outcome = f"timed out after {int(timeout)}s"
+        except OSError as exc:
+            outcome = f"failed: {exc}"
+        if not (worktree_dir / LENS_OUTPUT_DIR / f"LENS-{lens}.json").is_file():
+            outcome += ", no LENS file"
+        return lens, outcome, parse_final_usage(lens_log)
+
+    _log(f"[{change.slug}] running the {len(LENSES)} lenses")
+    with ThreadPoolExecutor(max_workers=len(LENSES)) as pool:
+        done = list(pool.map(one, LENSES))
+    usage = (None, None)
+    for _, _, more in done:
+        usage = _add_usage(usage, more)
+    _log(f"[{change.slug}] lenses: "
+         + "; ".join(f"{lens} {outcome}" for lens, outcome, _ in done))
+    return usage
+
+
+def _review_until_lenses(config: BatchConfig, change, worktree_dir: Path,
+                         log_path: Path, extra_env: dict, run, cmd,
+                         stdin_path):
+    """codex and cursor: run the reviewer up to TASK 1C, run the lenses
+    on the list it wrote, and return the command that resumes it, with
+    the (tokens, cost) spent so far.  A reviewer that did not stop for
+    the lenses has done its review: its log becomes the review's, and
+    the command returned is None, with that run's exit code."""
+    from .lenses import (CHANGES_NAME, LENS_OUTPUT_DIR,
+                         RESUME_AFTER_LENSES)
+    first_log = log_path.with_suffix(".before-lenses.jsonl")
+    try:
+        rc = run(cmd, stdin_path, first_log)
+    except (ReviewStalled, subprocess.TimeoutExpired):
+        first_log.replace(log_path)
+        raise
+    changes = worktree_dir / LENS_OUTPUT_DIR / CHANGES_NAME
+    thread = resume_id(config.agent, first_log)
+    if rc != 0 or not changes.is_file() or not thread:
+        _log(f"[{change.slug}] note: the reviewer did not stop for the "
+             "lenses; its run is the review")
+        first_log.replace(log_path)
+        return None, rc, (None, None)
+    usage = _add_usage(parse_final_usage(first_log),
+                       run_lenses(config, change, worktree_dir, log_path,
+                                  extra_env, changes.read_text(
+                                      errors="replace")))
+    _log(f"[{change.slug}] resuming the reviewer")
+    resume = get_agent(config.agent).build_cmd(
+        config.model, config.effort, config.agent_args,
+        RESUME_AFTER_LENSES, resume=thread, lean=config.lean,
+        allowed_tools=expand_allowed_tools(config, worktree_dir),
+        denied_tools=config.denied_tools, worktree=worktree_dir)
+    return resume, None, usage
 
 
 def lens_label(config: BatchConfig) -> Optional[str]:
@@ -1371,9 +1520,15 @@ def _run_review(config, change, worktree_dir, log_path, session,
         from .lenses import commit_diff, write_agy_lens_agent
         write_agy_lens_agent(worktree_dir, config.lens_model,
                              commit_diff(worktree_dir))
-    cmd = build_agent_cmd(config, change, session, worktree_dir)
     extra_env = {**get_agent(config.agent).env(config.lean),
                  **lens_env(config), **config.env}
+    start = time.monotonic()
+    # What the lenses and a reviewer's run before them spent
+    side_usage = (None, None)
+    if external_lenses(config) and not lenses_mid_review(config):
+        side_usage = run_lenses(config, change, worktree_dir, log_path,
+                                extra_env)
+    cmd = build_agent_cmd(config, change, session, worktree_dir)
     stdin_path = None
     if _prompt_on_stdin(config, change):
         prompt_body = review_prompt(config, change, session, worktree_dir)
@@ -1385,17 +1540,22 @@ def _run_review(config, change, worktree_dir, log_path, session,
         else:
             stdin_path = log_path.with_suffix(".prompt.md")
             stdin_path.write_text(prompt_body)
-    start = time.monotonic()
 
-    def run(cmd, stdin_path=None) -> int:
+    def run(cmd, stdin_path=None, log=None) -> int:
         left = max(1.0, config.timeout - (time.monotonic() - start))
-        return _run_agent(cmd, worktree_dir, log_path, left, extra_env,
-                          stdin_path, config.stall_timeout)
+        return _run_agent(cmd, worktree_dir, log or log_path, left,
+                          extra_env, stdin_path, config.stall_timeout)
 
     _log(f"[{change.slug}] {console.color('cyan', 'review started')}: "
          f"{change.subject[:60]}")
+    returncode = None
     try:
-        while True:
+        if lenses_mid_review(config):
+            cmd, returncode, side_usage = _review_until_lenses(
+                config, change, worktree_dir, log_path, extra_env, run,
+                cmd, stdin_path)
+            stdin_path = None
+        while returncode is None:
             try:
                 returncode = run(cmd, stdin_path)
                 if (session is not None and returncode != 0
@@ -1425,7 +1585,8 @@ def _run_review(config, change, worktree_dir, log_path, session,
                     stall["log"] = kept.name
                 except OSError:
                     pass
-                _remove_artifacts(worktree_dir)
+                _remove_artifacts(worktree_dir,
+                                  keep_lenses=external_lenses(config))
                 _log(f"[{change.slug}] {console.color('yellow', 'STALLED')}"
                      f" after {stall['silent_s']}s without output, waiting "
                      f"on {_STALL_WAITING[stall['waiting_on']]} "
@@ -1461,6 +1622,7 @@ def _run_review(config, change, worktree_dir, log_path, session,
     tokens, cost_usd = parse_final_usage(log_path)
     if tokens is None:
         tokens = live_token_count(log_path)
+    tokens, cost_usd = _add_usage((tokens, cost_usd), side_usage)
     review_json = worktree_dir / (REVIEW_RESULT_NAME if getattr(change, "provider", None) == "github" else REVIEW_JSON_NAME)
     metadata_json = worktree_dir / METADATA_JSON_NAME
     asked_for_metadata = False
@@ -1855,12 +2017,14 @@ def _stash_stale_artifacts(config: BatchConfig, repo_dir: Path) -> None:
                  f"to {dest}")
 
 
-def _remove_artifacts(repo_dir: Path) -> None:
+def _remove_artifacts(repo_dir: Path, keep_lenses: bool = False) -> None:
+    """keep_lenses: leave the LENS files that lreview's own lenses
+    wrote, for the reviewer started again after a stall."""
     from .lenses import LENS_OUTPUT_DIR, PREEXISTING_JSON_NAME, lens_files
     for path in [repo_dir / name for name in
                  (REVIEW_JSON_NAME, REVIEW_RESULT_NAME, METADATA_JSON_NAME,
                   PREEXISTING_JSON_NAME)
-                 ] + lens_files(repo_dir):
+                 ] + ([] if keep_lenses else lens_files(repo_dir)):
         try:
             path.unlink()
         except OSError:
