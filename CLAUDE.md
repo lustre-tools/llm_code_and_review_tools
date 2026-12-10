@@ -152,6 +152,20 @@ owner sets this variable; agents must not set, unset, or override it.
   own change. `--dry-run` checks everything and pushes nothing. (`gc
   push` is different: it posts staged comment replies.) See
   `gerrit_cli/README.md` ("Uploading a Patchset").
+- **Patch locks:** `gc lock <url> [-m reason]`, `gc unlock <url>`,
+  `gc lock-status <url>` -- an on/off switch over the project's
+  PatchSetLock label (default `Patch-Lock`; `--label` or
+  `GERRIT_LOCK_LABEL` for another name). While a change is locked Gerrit
+  refuses new patch sets, rebase, abandon and edits; reviews and submit
+  go on. `lock` adds no vote when anyone already locked it; `unlock`
+  removes every lock, whoever set it. `gc upload` locks every merge or
+  octopus commit it pushes, so a rebase runs into the lock. An explicit
+  `gc upload` of one locked merge lifts, pushes and locks it again; any
+  other locked change in the way of `gc upload`, `gc rebase` or
+  `gc abandon` refuses the action with `CHANGE_LOCKED` and the list of
+  locked changes. `--override-locks` is the user's yes (lift, act, set
+  again); add it only on their word. See
+  `gerrit_cli/README.md` ("Patch Locks").
 - **Reviewers:** `gc reviewers <url>`, `gc add-reviewer <url> <name>`,
   `gc remove-reviewer <url> <name>`, `gc find-user <name>`,
   `gc reviewer-candidates <url> --repo <lustre-release> --ref upstream/master`

@@ -25,6 +25,8 @@ from urllib.parse import quote, unquote, urlsplit, urlunsplit
 
 from .ci_parse import is_bot_participant
 from .errors import ErrorCode, ExitCode
+from .patch_lock import (account_fields, fetch_lock_state, holder_names,
+                         lock_label, remove_all_locks, set_lock)
 
 # Base URL git pushes to; the project is appended.  Defaults to
 # $GERRIT_URL/a, Gerrit's authenticated HTTP path.
@@ -1691,6 +1693,184 @@ def _move_head_to(
     return True
 
 
+# --------------------------------------------------------------------------
+# patch locks
+# --------------------------------------------------------------------------
+
+def _is_merge(commit: Commit) -> bool:
+    return len(commit.parents) > 1
+
+
+def _check_locks(
+    client: Any,
+    plan: list[dict[str, Any]],
+    unlock_merges: bool,
+    override_locks: bool,
+) -> tuple[list[tuple[dict[str, Any], dict[str, Any]]], "UploadError | None"]:
+    """Decide which locks an upload may lift, and refuse the rest.
+
+    A change is locked when anyone holds the project's patch lock label
+    (see patch_lock).  Merge and octopus commits are locked after every
+    push, so that a rebase runs into the lock instead of moving them.
+
+    Without ``override_locks`` an upload lifts a lock only in one case:
+    ``unlock_merges`` (an explicit gc upload, the owner updating on
+    purpose) and the only locked change it updates is one merge commit.
+    Anything more -- several locked merges, a locked change that is no
+    merge, any lock in a rebase-driven upload -- is refused, listing every
+    locked change, so that the user decides; ``override_locks`` is their
+    yes.
+
+    Return: ([(plan entry, lock state)] to lift and set again, refusal);
+            the refusal is an UploadError to raise, or None.
+    """
+    label = lock_label()
+    pairs = []
+    for entry in plan:
+        if entry.get("action") != "update" or not entry.get("change_number"):
+            continue
+        _, state = _rest("reading the change's patch lock", fetch_lock_state,
+                         client, entry["change_number"], label,
+                         with_commit=True)
+        if state["configured"] and state["locks"]:
+            pairs.append((entry, state))
+    if not pairs:
+        return [], None
+    merges = [p for p in pairs if p[1]["is_merge"]]
+    if override_locks or (unlock_merges and len(merges) == 1
+                          and len(pairs) == 1):
+        return pairs, None
+
+    def described(entry: dict[str, Any], state: dict[str, Any]) -> str:
+        kind = "merge commit, " if state["is_merge"] else ""
+        holders = holder_names([account_fields(a) for a in state["locks"]])
+        return (f"{entry['change_number']} '{entry['subject']}' "
+                f"({kind}locked by {holders})")
+
+    count = f"{len(pairs)} locked change{'s' if len(pairs) > 1 else ''}"
+    reasons = ""
+    if merges:
+        reasons += ("Merge commits are locked so that a rebase does not "
+                    "move them. ")
+    if len(merges) < len(pairs):
+        reasons += ("Any other lock is someone's call that the change must "
+                    "not move. " if merges else
+                    "A lock is someone's call that the change must not "
+                    "move. ")
+    why = ("" if unlock_merges else
+           "This upload comes from a rebase, which never lifts a lock on "
+           "its own. ")
+    refusal = UploadError(
+        ErrorCode.CHANGE_LOCKED,
+        f"This upload would update {count}: "
+        f"{'; '.join(described(e, st) for e, st in pairs)}. {why}"
+        f"{reasons}"
+        f"To do it anyway, ask the user; with their OK run the upload "
+        f"again with --override-locks: the locks are lifted for the upload "
+        f"and set again after it.",
+        details={
+            "label": label,
+            "locked": [
+                {"change_number": e["change_number"], "subject": e["subject"],
+                 "merge_commit": st["is_merge"],
+                 "locked_by": [account_fields(a) for a in st["locks"]]}
+                for e, st in pairs],
+            "override": "--override-locks",
+        },
+    )
+    return [], refusal
+
+
+def _unlock_for_upload(
+    client: Any, pairs: list[tuple[dict[str, Any], dict[str, Any]]],
+    warnings: list[str],
+) -> list[tuple[dict[str, Any], dict[str, Any]]]:
+    """Lift the locks _check_locks allowed, before the push.
+
+    Return: The (entry, state) pairs lifted, to set again after the push.
+
+    Raises:
+        UploadError: CHANGE_LOCKED when a lock cannot be removed; the
+            locks removed so far are set again first.
+    """
+    if not pairs:
+        return []
+    me = _rest("reading the account", client.get_self_account).get(
+        "_account_id")
+    done = []
+    for entry, state in pairs:
+        removed, refused = _rest("removing a patch lock", remove_all_locks,
+                                 client, entry["change_number"], state, me)
+        if removed:
+            done.append((entry, state))
+            warnings.append(
+                f"Overrode the {state.get('label')} lock of "
+                f"{holder_names(removed)} on change "
+                f"{entry['change_number']}: lifted for this upload and set "
+                f"again after it.")
+        if refused:
+            _relock(client, done, [])
+            raise UploadError(
+                ErrorCode.CHANGE_LOCKED,
+                f"Change {entry['change_number']} is locked and your account "
+                f"may not remove the lock of {holder_names(refused)}; "
+                f"nothing was pushed.",
+                details={"label": state.get("label"),
+                         "change_number": entry["change_number"]},
+            )
+    return done
+
+
+def _relock(
+    client: Any, pairs: list[tuple[dict[str, Any], dict[str, Any]]],
+    warnings: list[str],
+) -> list[int]:
+    """Lock changes again (best effort). Return: the change numbers locked."""
+    locked = []
+    for entry, state in pairs:
+        try:
+            set_lock(client, entry["change_number"], state)
+            locked.append(entry["change_number"])
+        except Exception as e:  # the push is done; report, do not fail
+            warnings.append(
+                f"Could not lock change {entry['change_number']} again: {e}. "
+                f"Run: gerrit lock {entry['change_number']}")
+    return locked
+
+
+def _lock_pushed_merges(
+    client: Any, commits: list[Commit], plan: list[dict[str, Any]],
+    warnings: list[str],
+) -> list[int]:
+    """Lock every merge commit the push created or updated.
+
+    Return: The change numbers locked.  A project without the lock label,
+            or a change already locked, is skipped.
+    """
+    label = lock_label()
+    pairs = []
+    for commit, entry in zip(commits, plan):
+        if (entry.get("action") not in ("create", "update")
+                or not entry.get("change_number") or not _is_merge(commit)):
+            continue
+        try:
+            _, state = fetch_lock_state(client, entry["change_number"], label)
+        except Exception as e:
+            warnings.append(
+                f"Could not read change {entry['change_number']}'s patch "
+                f"lock to lock the merge commit: {e}")
+            continue
+        if not state["configured"] or state["locks"]:
+            continue
+        if not state["permitted"]:
+            warnings.append(
+                f"Change {entry['change_number']} is a merge commit, but "
+                f"your account may not set {label}; it is not locked.")
+            continue
+        pairs.append((entry, state))
+    return _relock(client, pairs, warnings)
+
+
 def upload(
     client: Any,
     repo: str = ".",
@@ -1708,6 +1888,8 @@ def upload(
     wip: bool | None = None,
     author_edit: bool = True,
     max_commits: int | None = None,
+    unlock_merges: bool = False,
+    override_locks: bool = False,
 ) -> dict[str, Any]:
     """Push HEAD to refs/for/<branch> as the client's account.
 
@@ -1733,6 +1915,14 @@ def upload(
     ``wip`` True marks the changes work in progress; False marks the
     ones that are work in progress ready for review.  Left at None, a
     change keeps the state it has, and a new one is ready.
+
+    Patch locks (see patch_lock): every merge or octopus commit pushed is
+    locked afterwards, so that a rebase runs into the lock.  With
+    ``unlock_merges`` (the owner updating on purpose; a rebase-driven
+    upload leaves it False) one locked merge commit is lifted, updated and
+    locked again.  Any other locked change in the way refuses the upload,
+    listing them all; ``override_locks`` lifts every one and sets it again
+    after the push.  A dry run reports the list instead of refusing.
 
     Raises:
         UploadError: on every refusal and failure.  Nothing has been
@@ -1866,6 +2056,12 @@ def upload(
                 e.details["hint"] = hint.strip()
             raise
         _check_privacy(plan, private)
+        to_lift, lock_refusal = _check_locks(client, plan, unlock_merges,
+                                             override_locks)
+        if lock_refusal and not dry_run:
+            raise lock_refusal
+        if lock_refusal:
+            warnings.append(lock_refusal.message)
         warnings.extend(_bot_rebase_warnings(client, plan, commits, account))
 
         to = f"{account.name} <{account.preferred_email}>"
@@ -1914,6 +2110,17 @@ def upload(
             ],
             "commits": plan,
             "warnings": warnings,
+            "lock": {
+                "label": lock_label(),
+                "overridden": [e["change_number"] for e, _ in to_lift],
+                "needs_override": (lock_refusal.details["locked"]
+                                   if lock_refusal else []),
+                "merges_to_lock": [e.get("change_number") or e["subject"]
+                                   for c, e in zip(commits, plan)
+                                   if _is_merge(c)
+                                   and e["action"] != "none"],
+                "locked": [],
+            },
         }
 
         if dry_run:
@@ -1929,14 +2136,21 @@ def upload(
             }
             return data
 
+        # Before any rewrite: a lock that cannot be removed stops the
+        # upload with the commits untouched.
+        unlocked = _unlock_for_upload(client, to_lift, warnings)
         originals = {
             sha: _author_and_message(repo, sha) for sha in author_edits
         }
         if rewrite:
-            mapping = _rewrite_chain(
-                repo, rewrite, head.sha, account.name,
-                account.preferred_email or "", author_edits=author_edits,
-            )
+            try:
+                mapping = _rewrite_chain(
+                    repo, rewrite, head.sha, account.name,
+                    account.preferred_email or "", author_edits=author_edits,
+                )
+            except BaseException:
+                _relock(client, unlocked, warnings)
+                raise
             originals = {mapping[k]: v for k, v in originals.items()}
             for entry in amended:
                 entry["new_sha"] = mapping[entry["old_sha"]]
@@ -1955,6 +2169,7 @@ def upload(
     remote = _remote_lines(stderr)
     status = _porcelain_status(stdout)
     if result.returncode != 0 or status is None or status[0] == "!":
+        _relock(client, unlocked, warnings)
         if author_edits and _git(
             repo, ["update-ref", "-m", "gerrit upload: push failed",
                    "HEAD", head.sha, data["sha"]], check=False,
@@ -1977,6 +2192,7 @@ def upload(
         if number:
             entry["url"] = f"{client.url.rstrip('/')}/c/{project}/+/{number}"
 
+
     if author_edits:
         pushed_head = data["sha"]
         done = _edit_authors_back(
@@ -1998,6 +2214,10 @@ def upload(
                     warnings)):
             data["sha"] = head_entry["sha"]
 
+    # After the author edits: a lock would refuse their change edit.
+    relocked = _relock(client, unlocked, warnings)
+    data["lock"]["locked"] = sorted(set(relocked) | set(
+        _lock_pushed_merges(client, commits, plan, warnings)))
     data.update({
         "pushed": True,
         "change_number": head_entry.get("change_number"),

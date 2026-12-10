@@ -1,6 +1,6 @@
 ---
 name: gerrit-patch-workflow
-description: This skill should be used for work on Gerrit changes with the gerrit/gc CLI - "what comments are on this patch", "reply to the review feedback", "address the reviewer comments", "mark that thread done", "shepherd this patch series", "what is the status of my patches", "post a review on this change", "add a reviewer", "check the CI status of my patches", "upload the new patchset", "push this commit to Gerrit", "push this as a private patch", "upload a private change", "upload this as WIP", "mark the change ready for review", "rebase and repush the series", "is there already a patch for this", "find the follow-up to this change", "does this conflict with", "deconflict this patch", "will this land cleanly", "can we avoid the rebase". Covers comment triage, staged replies, uploading patchsets, multi-patch series sessions, finding related changes, deconflicting against other open changes, and Lustre commit-message rules.
+description: This skill should be used for work on Gerrit changes with the gerrit/gc CLI - "what comments are on this patch", "reply to the review feedback", "address the reviewer comments", "mark that thread done", "shepherd this patch series", "what is the status of my patches", "post a review on this change", "add a reviewer", "check the CI status of my patches", "upload the new patchset", "push this commit to Gerrit", "push this as a private patch", "upload a private change", "upload this as WIP", "mark the change ready for review", "lock this change", "unlock the patch", "is this change locked", "push fails with cannot add patch set", "rebase and repush the series", "is there already a patch for this", "find the follow-up to this change", "does this conflict with", "deconflict this patch", "will this land cleanly", "can we avoid the rebase". Covers comment triage, staged replies, uploading patchsets, patch locks, multi-patch series sessions, finding related changes, deconflicting against other open changes, and Lustre commit-message rules.
 version: 0.1.0
 ---
 
@@ -443,6 +443,40 @@ is not the working directory.
 - The output carries `patchset`, `url` and per-commit `action`
   (`update`, `create`, `none`). A refused push is `PUSH_REJECTED`, with
   Gerrit's reason in the message and, when the cause is known, a hint.
+
+### Patch locks
+
+A project can carry a lock label (function PatchSetLock, normally
+`Patch-Lock`). Any +1 on it freezes the change: Gerrit refuses new
+patch sets, rebase, abandon and edits until every +1 is gone. `gc`
+treats it as one switch.
+
+```bash
+gc lock-status 64086                    # locked? by whom?
+gc lock 64086 -m "testing for landing"  # on (no second vote if already on)
+gc unlock 64086                         # off: removes every lock
+```
+
+- A push refused with `cannot add patch set to N.`, or an upload, rebase
+  or abandon refused as `CHANGE_LOCKED`, means a change is locked --
+  Gerrit's own push error does not say so. The `CHANGE_LOCKED` message
+  lists every locked change in the way and who holds each lock. Show
+  that list to the user and ask. Only on their yes run the same command
+  again with `--override-locks`: the locks are lifted for the action and
+  set again after it. Never add it on your own initiative, and never
+  `gc unlock` to get your own push through -- a lock is someone's call
+  that the change must not move (for example while it is tested for
+  landing).
+- `gc upload` locks every merge or octopus commit it pushes, so a rebase
+  cannot move it by accident. Updating that merge on purpose is an
+  explicit `gc upload` of it: one locked merge is lifted, pushed and
+  locked again without asking, and `warnings` says so. Commits on top of
+  an unchanged locked merge go up without touching it.
+- `gc upload --dry-run` shows in `lock.needs_override` what a real run
+  would refuse, so the question can be asked before trying.
+- A series rebase never lifts a lock. If its upload stops at one, the
+  series stays rebased locally; ask the user before uploading it with
+  `--override-locks`.
 
 ### Private changes
 

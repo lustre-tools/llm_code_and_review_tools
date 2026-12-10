@@ -748,6 +748,15 @@ def add_upload_parser(subparsers):
              "that the user asked to upload",
     )
     parser.add_argument(
+        "--override-locks",
+        action="store_true",
+        help="Update locked changes anyway: their patch locks are lifted "
+             "for the upload and set again after it. Without it an upload "
+             "that would update a locked change is refused with the list "
+             "(one locked merge commit you update is lifted without it). "
+             "Pass it only when the user said so",
+    )
+    parser.add_argument(
         "--expect-patchset",
         type=int,
         default=None,
@@ -1034,6 +1043,12 @@ def add_abandon_parser(subparsers):
         "--pretty", "-p",
         action="store_true",
         help="Pretty-print JSON output",
+    )
+    parser.add_argument(
+        "--override-locks",
+        action="store_true",
+        help="If the change is locked (patch lock), lift the locks for "
+             "this and leave them lifted (an abandoned change takes no votes). Pass it only when the user said so",
     )
     return parser
 
@@ -1698,6 +1713,12 @@ def add_rebase_parser(subparsers):
         action="store_true",
         help="Pretty-print JSON output",
     )
+    parser.add_argument(
+        "--override-locks",
+        action="store_true",
+        help="If the change is locked (patch lock), lift the locks for "
+             "this and set them again after it. Pass it only when the user said so",
+    )
     return parser
 
 
@@ -1727,6 +1748,77 @@ def add_vote_parser(subparsers):
         help="Post the message as a bare change message, a change log "
              "entry nobody can reply to, instead of a patchset-level comment",
     )
+    parser.add_argument(
+        "--pretty", "-p",
+        action="store_true",
+        help="Pretty-print JSON output",
+    )
+    return parser
+
+
+_LOCK_LABEL_HELP = ("Name of the lock label (default: $GERRIT_LOCK_LABEL, "
+                    "else Patch-Lock)")
+
+
+def add_lock_parser(subparsers):
+    """Add the 'lock' subcommand parser."""
+    parser = subparsers.add_parser(
+        "lock",
+        help="Lock a change against new patch sets (Patch-Lock +1)",
+        description="Set the project's lock label (function PatchSetLock, "
+                    "default Patch-Lock) on a change. While any lock is "
+                    "set, Gerrit refuses new patch sets, rebase, abandon "
+                    "and edits; reviews and submit still work. Does "
+                    "nothing if the change is already locked, by anyone. "
+                    "Example: gc lock 12345",
+    )
+    parser.add_argument("url", help="Gerrit change URL, number or Change-Id")
+    parser.add_argument("--label", help=_LOCK_LABEL_HELP)
+    parser.add_argument(
+        "-m", "--message",
+        help="Optional message posted with the lock, e.g. the reason",
+    )
+    parser.add_argument(
+        "--pretty", "-p",
+        action="store_true",
+        help="Pretty-print JSON output",
+    )
+    return parser
+
+
+def add_unlock_parser(subparsers):
+    """Add the 'unlock' subcommand parser."""
+    parser = subparsers.add_parser(
+        "unlock",
+        help="Unlock a change: remove every lock on it, whoever set it",
+        description="Remove every lock on a change, whoever set it, so it "
+                    "is unlocked. Others' locks need the project to grant "
+                    "Remove Label on the lock label; if one cannot be "
+                    "removed the command fails and names it. "
+                    "Example: gc unlock 12345",
+    )
+    parser.add_argument("url", help="Gerrit change URL, number or Change-Id")
+    parser.add_argument("--label", help=_LOCK_LABEL_HELP)
+    parser.add_argument(
+        "--pretty", "-p",
+        action="store_true",
+        help="Pretty-print JSON output",
+    )
+    return parser
+
+
+def add_lock_status_parser(subparsers):
+    """Add the 'lock-status' subcommand parser."""
+    parser = subparsers.add_parser(
+        "lock-status",
+        help="Show whether a change is locked, and by whom",
+        description="Show whether a change is locked (any vote of the lock "
+                    "label's highest value on the current patch set) and "
+                    "who holds the locks. Works without credentials. "
+                    "Example: gc lock-status 12345",
+    )
+    parser.add_argument("url", help="Gerrit change URL, number or Change-Id")
+    parser.add_argument("--label", help=_LOCK_LABEL_HELP)
     parser.add_argument(
         "--pretty", "-p",
         action="store_true",
@@ -2059,6 +2151,10 @@ def setup_parsers(subparsers, handlers):
 
     # Review operations
     add_vote_parser(subparsers).set_defaults(func=handlers['vote'])
+    add_lock_parser(subparsers).set_defaults(func=handlers['lock'])
+    add_unlock_parser(subparsers).set_defaults(func=handlers['unlock'])
+    add_lock_status_parser(subparsers).set_defaults(
+        func=handlers['lock_status'])
     add_diff_parser(subparsers).set_defaults(func=handlers['diff'])
 
     # Top-level messaging
