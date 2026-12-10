@@ -1032,7 +1032,14 @@ def _cmd(client, local, monkeypatch, capsys, *extra, env=None):
     from gerrit_cli.cli import build_parser
     from gerrit_cli.commands import conflicts as mod
 
+    class _Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return NOW.replace(tzinfo=tz)
+
     monkeypatch.setattr(mod, "_client", lambda: client)
+    # the changes' ages count from NOW, not from today
+    monkeypatch.setattr(mod, "datetime", _Clock)
     for name in ("BLOCKER", "PRIORITY", "IGNORE"):
         monkeypatch.delenv(f"GERRIT_CONFLICTS_{name}_TAGS", raising=False)
     monkeypatch.delenv("GERRIT_CONFLICTS_IGNORE_TICKETS", raising=False)
