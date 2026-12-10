@@ -1211,7 +1211,12 @@ changes in a local clone. Unlike 'series-status', which follows one
 linear chain, this shows the whole topology. A merge change (two
 parents, built only so a change can stand on two series) is not drawn:
 the change on it gets an edge from each merge parent's change and an
-on_merge note; an octopus merge is dropped with its edges.
+on_merge note; an octopus merge is dropped with its edges. A batch
+merge (an octopus building the next -next batch, listed as for
+'conflicts', 72334 "master-next-next" by default) is not drawn either:
+its members are labelled with its name (batch), a change on it gets
+on_batch, and --conflicts also lands each change on it (conflicts.
+batches).
 """,
         "examples": [
             {
@@ -1245,6 +1250,7 @@ a new patchset anyway: a Code-Review -1/-2 from a human other than the
 owner, a Jenkins -1, or an in-flight change below them with either. The
 rest are tiered:
   frozen       queued in <branch>-next (only when -next is not stale)
+  batch        in a batch merge (see below; batch names it)
   lands-first  ready (Jenkins +1, Maloo +1, 2 non-owner CR +1, 1 for a
                backport) or a release blocker/priority hashtag
   same-effort  shares a hashtag (not an ignored or release one), the
@@ -1297,10 +1303,11 @@ first, then --hunks-for the collisions you will act on (a change that was
 not tried is named in notes).
 
 fix_side says which change should move, whoever runs the command:
-  target \\ candidate  frozen      lands-first  same-effort  other
-  frozen              coordinate  candidate    candidate    candidate
-  lands-first         target      coordinate   candidate    candidate
-  pending             target      target       coordinate   candidate
+  target \\ candidate  frozen      batch       lands-first  same-effort  other
+  frozen              coordinate  candidate   candidate    candidate    candidate
+  batch               target      coordinate  candidate    candidate    candidate
+  lands-first         target      target      coordinate   candidate    candidate
+  pending             target      target      target       coordinate   candidate
 Within lands-first a release blocker outranks priority, which outranks
 plain ready. A collision at via is that change's: its tier and hashtags
 take the candidate's place. One at own_via is that parent's: its tier
@@ -1373,6 +1380,32 @@ merge (3+ parents, a test build) is ignored. Checking a merge change is
 invalid input naming the open changes on it. With --commit, a local
 merge commit is no change's: the commits under each of its parents
 come below it, and its Change-Id, if any, names the merge.
+
+A batch merge is an octopus merge change that builds the next
+<branch>-next batch, for changes to stack on and test against (72334
+"master-next-next"). The list (change -> name) is BATCH_MERGES in
+gerrit_cli/conflicts.py, default {72334: "master-next-next"};
+GERRIT_CONFLICTS_BATCH_MERGES replaces it ("72334=master-next-next,
+72400=foo"; empty: none), echoed as batch_merges. One not open on the
+change's branch is skipped (batches_skipped, --full only). Its members
+are the in-flight series under its parents (Gerrit's related changes,
+through every parent; landed ones are skipped). A batch lands as it
+would: on <branch>-next (the branch when there is none or it is stale),
+its members not in -next (by Change-Id) on top, series by series, then
+the change's stack bar the members; the batch commit itself, built on
+an older branch, is not used. batches {name: {cn, ps, status, files,
+with, by, member_ps, at}}, status clean, conflict (with [{cn, files}]:
+the members it conflicts with, each tried with only the members it and
+the change stand on), blocked (with: those of its blocking parent),
+error, queued (in <branch>-next already, not a member), member (in it already; member_ps when it has an older patchset),
+batch-does-not-apply (a member does not
+apply itself, at {cn, files}; no verdict on the change), not-tried or
+skipped. Members are candidates in tier batch,
+never skipped as old or vetoed; one also queued in <branch>-next stays
+frozen. The batch merge is never a candidate, and checking it is
+invalid input. A change on it is tried on the branch with its own diff
+alone and after the members with that diff; own_stack.parents starts
+with {cn, batch}.
 
 The default output is compact; --full prints every field. Compact: per
 pair cn, subject (cut at 70 characters), owner, mine, tier, readiness,

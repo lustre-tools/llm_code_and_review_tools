@@ -376,6 +376,16 @@ includes:
   an unrelated parent (dimmed, counted nowhere). An octopus merge (three or more parents, a test build) is dropped with
   all its edges; the changes on it hang off the trunk by date like any
   change standing on nothing.
+- **Batch merges** (the octopus merge changes listed for `gc conflicts`,
+  72334 "master-next-next" by default; see "Batch merges" there) are
+  not drawn either, but the open ones on the branch are read: their
+  members get `batch` (its name; `batch_ps` when the batch has an older
+  patchset), a chip "in master-next-next" in the panel and node list
+  and the same tooltip, and a change on one gets `on_batch` {cn, name},
+  "on master-next-next (#72334)" in its tooltip and a panel banner. The
+  payload lists them in `batches` [{cn, ps, name}]. With
+  `GERRIT_CONFLICTS_BATCH_MERGES` empty nothing is read and the payload
+  is as before.
 - **Separate-series trees** for patches sharing the anchor's topic or
   hashtags. Each group gets its own distinctive border when it's not
   wired back into the main chain by a cross-group edge.
@@ -506,7 +516,13 @@ includes:
   merge change lands after the in-flight series under each of its
   parents (see "Merge changes" under `gc conflicts`): its result
   carries `on_merge`, and `merge_conflict` when the series do not land
-  on each other ("✗ series under merge #N conflict"). Nothing is
+  on each other ("✗ series under merge #N conflict"). Each open batch
+  merge (see "Batch merges" under `gc conflicts`) is checked like
+  master-next: `conflicts.batches` holds per batch {name, cn, ps, tip,
+  onto, lands, does_not_apply, results} with `member` for its own
+  changes and `with` naming the members a change conflicts with; such
+  a change is marked "✗ conflicts with master-next-next #N" and its
+  Conflicts card has a line per batch. Nothing is
   counted in the stats. Needs git 2.40 or newer. A few seconds on the portal graphs, mostly the fetch.
   When the trial merges cannot run -- the remote will not give the
   branch (an internal project fetched without credentials) or cannot be
@@ -584,9 +600,10 @@ gc conflicts 12345 --repo ~/lustre-release --human    # readable report for a pe
   own parents and children. Skipped, with the reason, are those that
   need a new patchset anyway: a Code-Review -1/-2 from a human other
   than the owner, a Jenkins -1, or an in-flight change below them with
-  either. A change queued in `<branch>-next` is never skipped.
+  either. A change queued in `<branch>-next` or in a batch merge is
+  never skipped.
 - **Tiers**: `frozen` (queued in `<branch>-next`, when it is not stale),
-  `lands-first` (ready, or a release blocker / release priority
+  `batch` (in a batch merge; `batch` names it), `lands-first` (ready, or a release blocker / release priority
   hashtag), `same-effort` (shares a hashtag, the topic or a ticket key
   in the subject, `LU-12345`, `LU-23456`; the ignored and the release
   hashtags and the ignored tickets do not count) and `other`.
@@ -631,11 +648,12 @@ gc conflicts 12345 --repo ~/lustre-release --human    # readable report for a pe
   tried is named in `notes`).
 - **Who moves** (`fix_side`, independent of who runs it):
 
-  | target \\ candidate | frozen | lands-first | same-effort | other |
-  |---|---|---|---|---|
-  | frozen | coordinate | candidate | candidate | candidate |
-  | lands-first | target | coordinate | candidate | candidate |
-  | pending | target | target | coordinate | candidate |
+  | target \\ candidate | frozen | batch | lands-first | same-effort | other |
+  |---|---|---|---|---|---|
+  | frozen | coordinate | candidate | candidate | candidate | candidate |
+  | batch | target | coordinate | candidate | candidate | candidate |
+  | lands-first | target | target | coordinate | candidate | candidate |
+  | pending | target | target | target | coordinate | candidate |
 
   Within `lands-first` a release blocker outranks priority, which
   outranks plain ready. A collision at `via` is that change's, so its
@@ -729,6 +747,42 @@ gc conflicts 12345 --repo ~/lustre-release --human    # readable report for a pe
   change directly under a local merge are not tried; a merge parent
   only they reach is an off-branch base. `--commit` on the merge
   commit itself is refused.
+- **Batch merges**: the release manager builds the next `<branch>-next`
+  batch as an octopus merge change (72334 "master-next-next": the
+  master-next octopus and the fixes for it), for changes to stack on
+  and be tested against. The list of them (change -> name) is in
+  `gerrit_cli/conflicts.py` (`BATCH_MERGES`, default
+  `{72334: "master-next-next"}`); `GERRIT_CONFLICTS_BATCH_MERGES`
+  replaces it (`72334=master-next-next,72400=foo`; empty: none) and the
+  output echoes it as `batch_merges`. A listed change that is not open
+  on the target's branch is skipped (`batches_skipped` in `--full`).
+  Its members are the in-flight series under its parents (Gerrit's
+  related changes, through every parent; landed ones are skipped),
+  bottom first, parent by parent. A batch lands the way it would: on
+  `<branch>-next` (the branch when there is none or it is stale), its
+  members not already in -next (by Change-Id) picked on top, the commit
+  of each that is in the batch, then the target's stack bar the
+  members. The batch commit itself is not built on: a batch built on
+  an older branch would show the branch's newer lines as conflicts.
+  `batches` {name: {cn, ps, status, files, with, by, member_ps, at}}:
+  `clean`, `conflict` (`with` [{cn, files}]: each member it conflicts
+  with, tried with only the members it and the target stand on),
+  `blocked` (`with`: the members its blocking parent conflicts with),
+  `error`, `queued` (in `<branch>-next` already, not a member),
+  `member` (in it already; `member_ps` when the
+  batch has an older patchset than the current one),
+  `batch-does-not-apply` (a member does not apply itself, `at` {cn,
+  files}: no verdict on the target), `not-tried` (does not apply on the
+  branch) or `skipped`. `--human` prints a line per batch under
+  `<branch>-next:` ("master-next-next: lands cleanly",
+  "master-next-next: CONFLICTS with 55057 in ..."). Members are candidates in tier `batch`, tried however
+  old or vetoed, and move after `<branch>-next` changes but before
+  release blockers; a member also queued in `<branch>-next` stays
+  `frozen`. The batch merge itself is never a candidate; `gc conflicts`
+  on it refuses with INVALID_INPUT. A change on it is tried on the
+  branch with its own diff alone, like any change on an octopus, and
+  after the members with that diff; `own_stack.parents` starts with
+  {cn, batch}, "on master-next-next (72334; never lands)".
 - **Release hashtags** are fnmatch globs (case-sensitive), each list
   replaced by its environment variable (comma-separated; read from the
   environment or gerrit-cli's `.env`) when that is set and not blank:

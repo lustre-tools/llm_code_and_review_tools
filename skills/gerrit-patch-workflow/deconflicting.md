@@ -34,6 +34,12 @@ for a `truncated` hunk, find the place in both sides' files and read it.
   you are not working on; report it to its owner.
 - `on_next` `conflict`: the same collision seen against the queue (`with`
   names the frozen change). Ignore `stale`, `no-next` and `not-tried`.
+- `batches` (`master-next-next`, a batch merge: the next master-next
+  batch being built): counts like master-next. A `conflict` there is a
+  collision to fix in your change; never make your change clash with
+  it (`with` names the member). `batch-does-not-apply` is the batch's
+  problem, not your change's. Its members are tier `batch`, right below
+  frozen.
 - `on_branch`: `by` names the stack member that blocks the change;
   `conflict` with `under` and no `by` means the change itself conflicts
   on the tip, on top of its parent `under`.
@@ -80,7 +86,7 @@ itself; run it on the change on top of it.
 
 ## Who moves
 
-`fix_side` is the default answer. It ranks frozen, release blocker,
+`fix_side` is the default answer. It ranks frozen, batch, release blocker,
 release priority, ready, the rest; the higher one does not move, whoever
 owns it. Never change the hash of a frozen change.
 
