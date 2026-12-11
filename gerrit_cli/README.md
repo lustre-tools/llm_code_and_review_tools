@@ -994,6 +994,29 @@ over `active_days`.
 (`columns` names the fields: eligible or hold, senior, Reviewed-by on the
 files, last review, tree-wide `reviews_12m`, load and asks).
 
+`--email-domain DOMAIN` (repeatable) keeps only the people whose Gerrit
+account has a preferred email in one of the domains. The match is on the
+part after `@`, exact and case-insensitive; a subdomain does not match.
+Secondary emails are not read (other accounts need an admin capability
+to see them). The filter fails closed: a person with no account goes to
+`excluded` as `no_account`, and an account with another email or none
+goes there as `domain`, with `account_email`. The filter acts before the
+pool cut and the widen count, and reads accounts in rank order only
+until the pool is full; `domain_unchecked` counts the people it did not
+read. A failed account lookup ends the command with an error.
+
+```bash
+gc reviewer-candidates 69833 --repo ~/lustre-release --email-domain ddn.com
+```
+
+`--fixes` reads the `Fixes:` lines of the change's commit message, finds
+the author of each commit in `--repo`, and puts each author first, marked
+`fixes: true`, also when they have no history on the files. `fixes` lists
+each commit, with `found: false` when `--repo` does not have it. The
+domain filter, the exclusions and the holds still apply to a fixes author:
+an excluded one stays in `excluded`, and a held one goes with the held
+people.
+
 ### Change Management
 ```bash
 checkout <URL>                   # Fetch and checkout a Gerrit change

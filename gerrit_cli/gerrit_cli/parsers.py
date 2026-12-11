@@ -930,6 +930,18 @@ def add_reviewer_candidates_parser(subparsers):
                         help="Candidates to list, 0 for all (default: 10)")
     parser.add_argument("--exclude", action="append", metavar="NAME_OR_EMAIL",
                         help="Leave this person out too (repeatable)")
+    parser.add_argument("--email-domain", action="append", metavar="DOMAIN",
+                        help="Keep only people whose Gerrit account's "
+                             "preferred email is in DOMAIN (exact, case "
+                             "ignored, no subdomains; repeatable). Others go "
+                             "to excluded as no_account or domain. Reads "
+                             "accounts in rank order until the list is full; "
+                             "a failed lookup is an error")
+    parser.add_argument("--fixes", action="store_true",
+                        help="Put the author of each commit in the change's "
+                             "Fixes: lines first, marked fixes (author read "
+                             "from --repo); the domain filter, exclusions "
+                             "and holds still apply to them")
     parser.add_argument("--brief", action="store_true",
                         help="Files as bare paths, without per-file counts")
     parser.add_argument("--compact", action="store_true",
