@@ -1927,6 +1927,54 @@ class TestLogsGrep:
         assert env["data"]["grep_results"] == []
 
 
+    def _grep_session_log(self, mock_client, tmp_path, content, pattern):
+        mock_client.list_session_logs.return_value = [
+            {"name": "autotest_auster.log", "id": "a"}]
+        mock_client.download_test_log.return_value = content
+        return CliRunner().invoke(main, ["logs", "--session", SID_1, "--output-dir",
+            str(tmp_path), "--grep", pattern])
+
+    @pytest.mark.parametrize("pattern", [
+        "rc 0\\|nothing",      # GNU grep's \| still means or
+        "nothing|rc 0",         # as grep -E
+        "-110",                 # not taken as an option
+        r"\(osc_request.c:12\)",
+        "AUSTER: COMPLETED",    # case does not matter
+    ])
+    def test_logs_grep_dialect(self, mock_client, tmp_path, pattern):
+        result = self._grep_session_log(
+            mock_client, tmp_path,
+            b"auster: completed with rc 0 -110 (osc_request.c:12)\n",
+            pattern)
+        data = json.loads(result.output)
+        assert data["grep_results"][0]["match_count"] == 1, pattern
+        assert data["grep_searched"] == 1
+
+    def test_logs_grep_line_numbers_agree_with_sed(self, mock_client, tmp_path):
+        """Only a newline ends a line: a form feed or a CR inside a line
+        does not, so the numbers agree with grep -n and sed -n."""
+        result = self._grep_session_log(
+            mock_client, tmp_path, b"a\x0cb\r\nc\rd\nhit\r\n", "hit")
+        data = json.loads(result.output)
+        assert data["grep_results"][0]["matches"] == ["3:hit"]
+
+    def test_logs_bad_grep_pattern_fails_before_download(
+            self, runner, mock_client):
+        result = runner.invoke(main, ["logs", TSID_1, "--grep", "foo("])
+        assert result.exit_code == 4
+        assert json.loads(result.output)["code"] == "INVALID_INPUT"
+        mock_client.download_logs.assert_not_called()
+
+    def test_logs_marks_a_stub_log(self, mock_client, tmp_path):
+        result = self._grep_session_log(
+            mock_client, tmp_path,
+            b"The requested log file console.n1.log was not found\n",
+            "LBUG")
+        data = json.loads(result.output)
+        assert data["files"][0]["stub"] is True
+        assert data["grep_results"] == []
+        assert data["grep_searched"] == 1
+
 # -- sessions command: additional coverage --
 
 

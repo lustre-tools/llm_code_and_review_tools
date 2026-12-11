@@ -2140,47 +2140,85 @@ def request_tests(
     _output(env, pretty)
 
 
-def _grep_files(
-    pattern: str, paths: list[str]
-) -> list[dict[str, Any]]:
-    """grep -in PATTERN in each file; one row per file with a match."""
-    import subprocess
+def _grep_regex(pattern: str) -> re.Pattern[str]:
+    """Compile a --grep PATTERN: a Python regular expression, which reads
+    as grep -E does, matched without regard to case.  GNU grep's \\| also
+    means "or", so a pattern written for grep keeps working.  Raises
+    re.error for a bad pattern."""
+    out = []
+    i = 0
+    while i < len(pattern):
+        pair = pattern[i:i + 2]
+        if pattern[i] == "\\" and len(pair) == 2:
+            out.append("|" if pair == "\\|" else pair)
+            i += 2
+        else:
+            out.append(pattern[i])
+            i += 1
+    return re.compile("".join(out), re.IGNORECASE)
 
+
+def _grep_files(
+    regex: re.Pattern[str], paths: list[str]
+) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
+    """Search each file for REGEX, as grep -ain does: every byte is text,
+    lines split at newline only, so the numbers agree with sed -n.
+
+    Returns one row for each file with a match, and one row for each
+    file that could not be read.
+    """
     results: list[dict[str, Any]] = []
+    errors: list[dict[str, str]] = []
     for fpath in paths:
-        if not os.path.isfile(fpath):
-            continue
+        matches = []
         try:
-            proc = subprocess.run(
-                ["grep", "-ain", pattern, fpath],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                timeout=30,
-            )
-        except Exception:
+            with open(fpath, "rb") as fh:
+                for number, raw in enumerate(fh, 1):
+                    line = raw.decode("utf-8", errors="replace")
+                    line = line.rstrip("\r\n")
+                    if regex.search(line):
+                        matches.append(f"{number}:{line}")
+        except OSError as exc:
+            errors.append({"file": os.path.basename(fpath), "error": str(exc)})
             continue
-        if proc.returncode == 0:
-            lines = proc.stdout.decode(
-                "utf-8", errors="replace"
-            ).strip().split("\n")
+        if matches:
             results.append({
                 "file": os.path.basename(fpath),
                 "path": fpath,
-                "match_count": len(lines),
-                "matches": lines[:50],
+                "match_count": len(matches),
+                "matches": matches[:50],
             })
-    return results
+    return results, errors
+
+
+# Maloo serves a log it did not keep as a stub of about 66 bytes: "The
+# requested log file ... was not found".
+_STUB_MAX = 512
+
+
+def _is_stub(path: str) -> bool:
+    try:
+        if os.path.getsize(path) > _STUB_MAX:
+            return False
+        with open(path, "rb") as fh:
+            return b"was not found" in fh.read()
+    except OSError:
+        return False
 
 
 def _file_rows(paths: list[str]) -> list[dict[str, Any]]:
-    return [
-        {
+    """One row for each file; "stub": true marks a log Maloo did not keep."""
+    rows = []
+    for f in paths:
+        row: dict[str, Any] = {
             "name": os.path.basename(f),
             "path": f,
             "size": os.path.getsize(f) if os.path.isfile(f) else 0,
         }
-        for f in paths
-    ]
+        if _is_stub(f):
+            row["stub"] = True
+        rows.append(row)
+    return rows
 
 
 def _fetch_test_logs(
@@ -2244,7 +2282,10 @@ def _session_logs(
               help="Directory to extract logs into "
                    "(default: $TMPDIR/maloo_logs/<id>)")
 @click.option("--grep", "grep_pattern", type=str, default=None,
-              help="Search extracted logs for a pattern (grep -i)")
+              help="Search the logs for a Python regular expression, "
+                   "without regard to case (as grep -Eai does; \\| also "
+                   "means or). grep_searched counts the files searched; "
+                   "a file with \"stub\": true is a log Maloo did not keep")
 @click.option("--test-logs", is_flag=True,
               help="Also fetch the per-test debug_log (lctl dk), dmesg "
                    "and test_log files that the archive omits")
@@ -2293,6 +2334,14 @@ def logs(
     if names and not session_id:
         _error(ErrorCode.INVALID_INPUT, "--name needs --session",
                "logs", pretty)
+    regex = None
+    if grep_pattern is not None:
+        try:
+            regex = _grep_regex(grep_pattern)
+        except re.error as exc:
+            _error(ErrorCode.INVALID_INPUT,
+                   f"bad --grep pattern {grep_pattern!r}: {exc}",
+                   "logs", pretty)
     the_id = session_id or test_set_id
     assert the_id is not None
     if output_dir is None:
@@ -2341,9 +2390,13 @@ def logs(
         }
 
     result["files"] = _file_rows(extracted_files)
-    if grep_pattern:
+    if regex is not None:
+        files = [f for f in extracted_files if os.path.isfile(f)]
         result["grep_pattern"] = grep_pattern
-        result["grep_results"] = _grep_files(grep_pattern, extracted_files)
+        result["grep_results"], errors = _grep_files(regex, files)
+        result["grep_searched"] = len(files)
+        if errors:
+            result["grep_errors"] = errors
 
     env = success_response(result, TOOL_NAME, "logs")
     _output(env, pretty)
