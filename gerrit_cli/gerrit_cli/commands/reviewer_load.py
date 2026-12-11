@@ -20,7 +20,7 @@ import json
 import math
 from datetime import UTC, datetime
 
-from ..parallel import parallel_map
+from ..parallel import WORKERS, parallel_map
 from .reviewer_candidates import normalize_name
 
 # Gerrit-wide load is read over changes updated in this many days.
@@ -164,15 +164,77 @@ def activity(client, who, days=ACTIVE_DAYS, now=None):
     return out
 
 
+def normalize_domains(domains):
+    """Lowercase domains, a leading @ dropped; ValueError for an empty or
+    malformed one."""
+    out = []
+    for domain in domains:
+        d = (domain or "").strip().lower().removeprefix("@")
+        if not d or "@" in d or any(c.isspace() for c in d):
+            raise ValueError(f"--email-domain: not a domain: {domain!r}")
+        out.append(d)
+    return list(dict.fromkeys(out))
+
+
+def email_domain(email):
+    """The part after @, lowercased, or None."""
+    if not email or "@" not in email:
+        return None
+    return email.rsplit("@", 1)[1].strip().lower() or None
+
+
+def filter_by_domain(client, candidates, domains, done, cache):
+    """(kept, dropped, unchecked): walk candidates in rank order and keep
+    those whose Gerrit account's preferred email is in one of domains.
+
+    Accounts are read in batches until done(kept) is true, so not every
+    person in the history is looked up; unchecked counts the ones left.
+    A kept candidate gets account_id (and add_as); a dropped one gets
+    reason no_account or domain, and account_email.  A failed lookup
+    raises: a filter must not let a person through on an error.
+    cache maps (name, email) to the account record (or None) across calls.
+    """
+    def lookup(candidate):
+        key = (candidate.get("name"), candidate.get("email"))
+        if key not in cache:
+            cache[key] = find_account(client, candidate)
+        return cache[key]
+
+    kept, dropped, i = [], [], 0
+    while i < len(candidates) and not done(kept):
+        batch = candidates[i:i + WORKERS]
+        i += len(batch)
+        for candidate, record in zip(batch, parallel_map(lookup, batch)):
+            if not record or record.get("_account_id") is None:
+                dropped.append(dict(candidate, reason="no_account"))
+                continue
+            email = record.get("email")
+            if email_domain(email) not in domains:
+                dropped.append(dict(candidate, reason="domain",
+                                    account_email=email))
+                continue
+            candidate["account_id"] = record["_account_id"]
+            if name := add_as(record, candidate):
+                candidate["add_as"] = name
+            kept.append(candidate)
+    return kept, dropped, len(candidates) - i
+
+
 def add_gerrit_load(client, candidates):
     """Set account_id and load on each candidate; a failure leaves that
-    candidate's load null with load_error, and the rest go on."""
+    candidate's load null with load_error, and the rest go on.  A
+    candidate that already has an account_id (--email-domain read it)
+    is not looked up again."""
     def one(candidate):
         try:
-            record = find_account(client, candidate)
+            if candidate.get("account_id") is not None:
+                record = {"_account_id": candidate["account_id"]}
+            else:
+                record = find_account(client, candidate)
             account = record["_account_id"] if record else None
             candidate["account_id"] = account
-            if record and (name := add_as(record, candidate)):
+            if record and "add_as" not in candidate and (
+                    name := add_as(record, candidate)):
                 candidate["add_as"] = name
             candidate["load"] = (account_load(client, account)
                                  if account is not None else None)
@@ -303,7 +365,8 @@ def weigh(candidate, now=None):
 
 def balance(candidates, asked=None, now=None):
     """Attach asked, balanced, factors and hold to each candidate and
-    return them in balanced order, held ones last."""
+    return them in balanced order, held ones last and fixes authors
+    first among the rest."""
     index = _asked_index((asked or {}).get("people") or [])
     for candidate in candidates:
         if asked is not None:
@@ -315,6 +378,9 @@ def balance(candidates, asked=None, now=None):
         candidate["balanced"] = balanced
         candidate["factors"] = factors
         candidate["hold"] = holds or None
-    return sorted(candidates, key=lambda c: (bool(c["hold"]), -c["balanced"],
+    # A fixes author leads the people with no hold; a hold still holds.
+    return sorted(candidates, key=lambda c: (bool(c["hold"]),
+                                             not c.get("fixes"),
+                                             -c["balanced"],
                                              -(c.get("score") or 0),
                                              c.get("name") or ""))

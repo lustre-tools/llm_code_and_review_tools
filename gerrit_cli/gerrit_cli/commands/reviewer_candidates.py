@@ -25,6 +25,8 @@ AUTHOR_WEIGHT = 1
 _TRAILER = re.compile(r"^\s*Reviewed-by:\s*(.*?)\s*<([^<>\s]+)>\s*$",
                       re.IGNORECASE | re.MULTILINE)
 _RS, _US = "\x1e", "\x1f"
+# Fixes: 1234567890ab ("LU-1 llite: subject")
+_FIXES = re.compile(r"^\s*Fixes:\s*([0-9a-fA-F]{7,40})\b", re.MULTILINE)
 
 _CHANGE_OPTIONS = ["CURRENT_REVISION", "CURRENT_COMMIT", "CURRENT_FILES",
                    "DETAILED_LABELS", "DETAILED_ACCOUNTS"]
@@ -173,16 +175,38 @@ def mark_senior(candidates, ids, counts, threshold=SENIOR_REVIEWS):
         entry["senior"] = total >= threshold
 
 
+def fixes_authors(repo, message):
+    """[{commit, name, email}] for each Fixes: line of message, the author
+    read from repo; a commit repo does not have gets found: false."""
+    out = []
+    for sha in dict.fromkeys(_FIXES.findall(message or "")):
+        proc = subprocess.run(
+            ["git", "-C", repo, "log", "-1", "--no-walk",
+             f"--format=%H{_US}%an{_US}%ae{_US}%s", f"{sha}^{{commit}}", "--"],
+            capture_output=True, text=True, errors="replace")
+        parts = proc.stdout.strip().split(_US)
+        if proc.returncode != 0 or len(parts) != 4:
+            out.append({"commit": sha, "found": False})
+            continue
+        full, name, email, subject = parts
+        out.append({"commit": full[:12], "subject": subject, "name": name,
+                    "email": email, "found": True})
+    return out
+
+
 def _bot(name, email):
     return is_bot_participant({"name": name, "username": (email or "").split("@")[0]})
 
 
-def rank_candidates(commits, exclude=(), on_change=None):
+def rank_candidates(commits, exclude=(), on_change=None, fixes=()):
     """Tally reviews and authorship per person and file, then rank.
 
     exclude: [(name, email, reason)] people left out (owner, author).
     on_change: [(name, email, role)] people already on the change, who
     are marked, not dropped.
+    fixes: [(name, email)] authors of the commits the change fixes: put
+    first and marked fixes, even with no history on the files; an
+    exclusion still applies to them.
     Returns (candidates, excluded), each ranked by score.
     """
     ids = Identities()
@@ -194,6 +218,9 @@ def rank_candidates(commits, exclude=(), on_change=None):
             ids.add(name, email)
             for path in commit["files"]:
                 events.append((name, email, kind, path, commit["date"]))
+    # Before any root is used as a key: adding an identity can merge two.
+    for name, email in fixes:
+        ids.add(name, email)
 
     people = {}
     for name, email, kind, path, date in events:
@@ -221,6 +248,19 @@ def rank_candidates(commits, exclude=(), on_change=None):
             if (root, kind) not in seen:
                 seen.add((root, kind))
                 people[root]["count_" + kind] += 1
+
+    fixes_roots = set()
+    for name, email in fixes:
+        root = ids.lookup(name, email)
+        fixes_roots.add(root)
+        if root not in people:  # no history on these files in the window
+            people[root] = {
+                "names": Counter({name: 1}),
+                "emails": Counter({email.lower(): 1} if email else {}),
+                "files": {}, "last_reviewed": "", "last_authored": "",
+                "bot": _bot(name, email),
+                "count_reviewed": 0, "count_authored": 0,
+            }
 
     excluded_roots = {}
     for name, email, reason in exclude:
@@ -258,6 +298,8 @@ def rank_candidates(commits, exclude=(), on_change=None):
             "files": files,
             "on_change": roles.get(root),
         }
+        if root in fixes_roots:
+            entry["fixes"] = True
         names = sorted(person["names"])
         emails = sorted(person["emails"])
         if len(names) > 1 or len(emails) > 1:
@@ -270,14 +312,15 @@ def rank_candidates(commits, exclude=(), on_change=None):
 
     def order(entry):
         latest = max(entry["last_reviewed"] or "", entry["last_authored"] or "")
-        return (-entry["score"], -entry["file_count"],
+        return (not entry.get("fixes"), -entry["score"], -entry["file_count"],
                 -int(latest.replace("-", "") or 0), entry["name"])
 
     return sorted(candidates, key=order), sorted(excluded, key=order)
 
 
 def change_context(client, change_number):
-    """(files, exclude, on_change, summary) from the change on Gerrit."""
+    """(files, exclude, on_change, summary, message) from the change on
+    Gerrit; message is the current revision's commit message."""
     change = client.get_change(change_number, options=_CHANGE_OPTIONS)
     revision = (change.get("revisions") or {}).get(
         change.get("current_revision") or "") or {}
@@ -310,7 +353,8 @@ def change_context(client, change_number):
         "owner": {"name": owner.get("name", ""), "email": owner.get("email", "")},
         "commit_author": author,
     }
-    return files, exclude, on_change, summary
+    message = (revision.get("commit") or {}).get("message") or ""
+    return files, exclude, on_change, summary, message
 
 
 def compact_candidate(entry):
@@ -319,7 +363,7 @@ def compact_candidate(entry):
     out = {key: entry.get(key) for key in (
         "name", "email", "account_id", "score", "reviewed", "last_reviewed",
         "on_change", "senior", "reviews_12m")}
-    for flag in ("newcomer", "inactive", "maintainer"):
+    for flag in ("fixes", "newcomer", "inactive", "maintainer"):
         if entry.get(flag):
             out[flag] = True
     if entry.get("add_as"):
@@ -360,13 +404,18 @@ def compact_data(data, on_change):
         "change_number", "subject", "owner", "commit_author", "order",
         "order_rule", "eligible", "asked_by", "window_months",
         "widened_from", "paths_without_history", "count", "total_candidates",
-        "held_omitted", "maintainers_file")
+        "held_omitted", "maintainers_file", "fixes", "email_domains",
+        "domain_unchecked")
         if key in data}
     out["on_change"] = [{"name": name, "email": email or None, "role": role}
                         for name, email, role in on_change]
     out["candidates"] = [compact_candidate(c) for c in data["candidates"]]
     out["excluded"] = [{"name": e.get("name"), "email": e.get("email"),
-                        "reason": e.get("reason")} for e in data["excluded"]]
+                        "reason": e.get("reason"),
+                        **({"fixes": True} if e.get("fixes") else {}),
+                        **({"account_email": e["account_email"]}
+                           if "account_email" in e else {})}
+                       for e in data["excluded"]]
     out["maintainers"] = [{k: v for k, v in m.items() if k != "files"}
                           for m in data.get("maintainers") or []]
     return out
@@ -374,7 +423,8 @@ def compact_data(data, on_change):
 
 TABLE_COLUMNS = ("# name <email> status senior files_rev last_rev rev12m "
                  "[bal waiting votes asked/answered/pending]; status "
-                 "ends in maintainer for someone MAINTAINERS names")
+                 "ends in maintainer for someone MAINTAINERS names, and "
+                 "fixes for the author of a commit the change fixes")
 
 MAINTAINER_COLUMNS = ("name <email> R|M where [sections]: where is "
                       "rank:N in rows, on_change:ROLE, excluded:REASON, "
@@ -412,7 +462,7 @@ def table_row(rank, entry):
         status = "hold:" + _hold_text(entry["hold"])
     else:
         status = "eligible"
-    marks = [m for m in ("newcomer", "inactive", "maintainer")
+    marks = [m for m in ("fixes", "newcomer", "inactive", "maintainer")
              if entry.get(m)]
     if "load" in entry and entry.get("account_id") is None:
         marks.append("no_account")   # fb-40c0a2b9cdb5: load and holds unknown
@@ -445,11 +495,20 @@ def table_data(data, on_change):
                    for i, c in enumerate(data["candidates"], 1)]
     del out["candidates"]
     out["excluded"] = [f"{e.get('name')} <{e.get('email') or ''}> "
-                       f"{e.get('reason')}" for e in data["excluded"]]
+                       f"{e.get('reason')}"
+                       + (f" {e.get('account_email') or '-'}"
+                          if "account_email" in e else "")
+                       for e in data["excluded"]]
     out["maintainer_columns"] = MAINTAINER_COLUMNS
     out["maintainers"] = [maintainer_row(m)
                           for m in data.get("maintainers") or []]
     return out
+
+
+def _free(candidate):
+    """Counts toward WIDEN_BELOW: not on the change, and found by the
+    history (a fixes author with no history on the files does not)."""
+    return not candidate.get("on_change") and candidate.get("score", 0) > 0
 
 
 def cmd_reviewer_candidates(args):
@@ -471,7 +530,11 @@ def cmd_reviewer_candidates(args):
                              f"{args.ref}; point --repo at a lustre-release "
                              "checkout")
 
+        if getattr(args, "fixes", False) and not args.url:
+            raise ValueError("--fixes reads the change's commit message; "
+                             "give a change")
         data = {}
+        message = ""
         exclude = [(e, e, "excluded") for e in (args.exclude or [])]
         on_change = []
         client = None
@@ -479,7 +542,7 @@ def cmd_reviewer_candidates(args):
             cli = _cli()
             _base, change_number = cli.GerritCommentsClient.parse_gerrit_url(args.url)
             client = cli.GerritCommentsClient()
-            files, more_exclude, on_change, summary = change_context(
+            files, more_exclude, on_change, summary, message = change_context(
                 client, change_number)
             data.update(summary)
             exclude += more_exclude
@@ -488,26 +551,61 @@ def cmd_reviewer_candidates(args):
         if not paths:
             raise ValueError("The change touches no files")
 
-        months = args.months
-        commits = git_history(repo, args.ref, paths, months)
-        candidates, excluded = rank_candidates(commits, exclude, on_change)
-        widen_to = getattr(args, "widen_to", 36) or 0
-        free = [c for c in candidates if not c.get("on_change")]
-        if len(free) < WIDEN_BELOW and widen_to > months:
-            data["widened_from"] = months
-            months = widen_to
-            commits = git_history(repo, args.ref, paths, months)
-            candidates, excluded = rank_candidates(commits, exclude, on_change)
-        known = {f for c in commits for f in c["files"]}
-        total = len(candidates)
         load = getattr(args, "load", False)
         asked_path = getattr(args, "asked", None)
         balancing = bool(load or asked_path)
-        if args.limit > 0:
-            # Balancing puts held people last, so weigh a wider pool
-            # than the limit; otherwise held people near the top by score
-            # fill the list and push out people who could be asked.
-            pool = args.limit * BALANCE_POOL if balancing else args.limit
+        # Balancing puts held people last, so weigh a wider pool than the
+        # limit; otherwise held people near the top by score fill the list
+        # and push out people who could be asked.  0: no cut.
+        pool = args.limit * BALANCE_POOL if balancing else args.limit
+        domains = getattr(args, "email_domain", None)
+        if domains:
+            from . import reviewer_load
+            domains = reviewer_load.normalize_domains(domains)
+            if client is None:
+                client = _cli().GerritCommentsClient()
+        accounts = {}
+        fixes = []
+        if getattr(args, "fixes", False):
+            data["fixes"] = fixes_authors(repo, message)
+            fixes = [(f["name"], f["email"]) for f in data["fixes"]
+                     if f["found"]]
+
+        def ranked(months, may_widen):
+            """(commits, candidates, excluded, unchecked) for the window.
+            With --email-domain, the filter reads accounts in rank order
+            until the pool is full and, when the window may still widen,
+            WIDEN_BELOW people not on the change are kept."""
+            commits = git_history(repo, args.ref, paths, months)
+            candidates, excluded = rank_candidates(commits, exclude, on_change,
+                                                   fixes)
+            if not domains:
+                return commits, candidates, excluded, 0
+
+            def done(kept):
+                if pool <= 0 or len(kept) < pool:
+                    return False
+                free = sum(1 for c in kept if _free(c))
+                return not may_widen or free >= WIDEN_BELOW
+            kept, dropped, unchecked = reviewer_load.filter_by_domain(
+                client, candidates, domains, done, accounts)
+            return commits, kept, excluded + dropped, unchecked
+
+        months = args.months
+        widen_to = getattr(args, "widen_to", 36) or 0
+        commits, candidates, excluded, unchecked = ranked(
+            months, widen_to > months)
+        free = [c for c in candidates if _free(c)]
+        if len(free) < WIDEN_BELOW and widen_to > months:
+            data["widened_from"] = months
+            months = widen_to
+            commits, candidates, excluded, unchecked = ranked(months, False)
+        known = {f for c in commits for f in c["files"]}
+        total = len(candidates)
+        if domains:
+            data["email_domains"] = domains
+            data["domain_unchecked"] = unchecked
+        if pool > 0:
             candidates = candidates[:pool]
         order = "score"
         if balancing:
