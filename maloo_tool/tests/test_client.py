@@ -3,6 +3,7 @@
 All HTTP calls are mocked via unittest.mock patches on requests.Session.
 """
 
+from pathlib import Path
 from unittest.mock import MagicMock, Mock, patch
 
 import pytest
@@ -890,6 +891,27 @@ class TestWebSessionRenewal:
         ]
         assert web.get.call_count == 2
         assert client._web_login.call_count == 2
+
+    def test_list_session_logs_reads_the_session_page(self, client):
+        """The session page lists its "Session logs" as the test set
+        page lists its logs (fixture: a real page, cut down)."""
+        page_html = (Path(__file__).parent / "fixtures"
+                     / "session_logs.html").read_text()
+        client._web_login = MagicMock()
+        web = client._web_login.return_value
+        web.get.return_value = _mock_response(
+            text=page_html,
+            headers={"Content-Type": "text/html"},
+            url="https://testing.example.com/test_sessions/s1",
+        )
+        assert client.list_session_logs("s1") == [
+            {"name": "autotest_auster.log",
+             "id": "e58b3081-4dd5-4457-886e-e870dd4f7a30"},
+            {"name": "autotest_execution.log",
+             "id": "d267c5b4-898e-4973-9718-6730ebb2638a"},
+        ]
+        assert web.get.call_args.args[0] == (
+            "https://testing.example.com/test_sessions/s1")
 
     def test_download_test_log_renews_on_signin_redirect(self, client):
         client._web_login = MagicMock()

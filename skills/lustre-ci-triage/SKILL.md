@@ -83,6 +83,14 @@ not empty`), in the row as `cleanup_error`. By hand, it is
 `maloo logs <test_set_id>`, then
 `grep -A5 'start cleanup' <suite>.suite_log.*`.
 
+When Autotest ends a session ("Auster exited unexpectedly" and a suite
+FAIL with no failed subtest), read the session logs:
+`maloo logs --session <session_id> --name 'autotest_*' --grep 'completed with rc\|Finished at\|exited unexpectedly'`.
+Auster can end normally before the monitor reports its exit (LU-20973).
+Then `autotest_auster.log` ends with "auster: completed with rc 0". The
+"Finished at" line above it gives the time. That time is before the
+"Auster exited unexpectedly" line of `autotest_execution.log`.
+
 `maloo logs` extracts what Maloo kept, and Maloo does not always keep every
 node's console log. A missing one arrives as a stub of about 66 bytes whose
 whole content is "The requested log file ... was not found", and the command
