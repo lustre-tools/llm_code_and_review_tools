@@ -301,8 +301,10 @@ Also installed from this repo:
   See `lustre_crash/README.md`.
 - `pw-cli`: asks Patch Watcher for what tagging it on a change asks
   (levels, stop, halt, reviewers, lreview, request runs, feedback; not
-  backlog), signed in with gerrit-cli's Gerrit login, which its
-  `/tagger/v1/` routes check with Gerrit. Its roles decide what each
+  backlog), signed in with a Patch Watcher token that `pw-cli login`
+  gets by setting the account's Gerrit status to a one-time code with
+  gerrit-cli's login; the Gerrit password goes to Gerrit only. Public
+  fs/lustre-release changes only. Its roles decide what each
   person may do, as for tags. `pw-admin` is the Authelia-login client
   for everything else.
 - `release-priority`: a release's priority changes (the Gerrit hashtag

@@ -1,7 +1,7 @@
 ---
 name: pw-cli
 description: This skill should be used to ask Patch Watcher (the Lustre Gerrit bot, @Patrickbot) for what tagging it on a Gerrit change asks, with the pw-cli CLI and your own Gerrit login - "have the bot retest my patch", "get Patch Watcher to shepherd this change", "watch 12345 at bigfix", "is the bot watching this change", "what level is this change at", "stop the bot on my change", "halt the bot on this patch", "release my halt", "have the bot find reviewers", "run an lreview on this change", "ask the bot to rebase this", "send the bot feedback". Covers what each level does, which changes retest and shepherd refuse, who may do what, and the daily limits.
-version: 0.2.0
+version: 0.3.0
 ---
 
 # Patch Watcher by Gerrit login
@@ -13,6 +13,7 @@ rules decide what you may do as decide what your tags may do. Backlog work
 is not offered here; tag the bot for that.
 
 ```bash
+pw-cli login                   # once: prove your Gerrit account, keep a token
 pw-cli whoami                  # your account, role, and what you may do
 pw-cli status 69157            # watched? at what level? halted, and why?
 pw-cli retest 69157            # watch at retest
@@ -27,36 +28,58 @@ pw-cli rebase 69157            # rebase onto master, once; anyone may ask
 pw-cli request 69157 rebase this on master and fix the conflict
 pw-cli request 69157 -         # the request from stdin, paragraphs and all
 pw-cli feedback 69157 the bot retested a failure it caused
+pw-cli logout [--all]          # end this token (or every one of yours)
 ```
+
+Only public `fs/lustre-release` changes count. A private change, or one on
+another project such as `ex/lustre-release`, is "not found" even when
+Gerrit shows it to you: the bot cannot see it, so it could not act on it.
 
 A change is a number or any Gerrit URL for it. Output is JSON on stdout;
 `--envelope` gives `{ok, data, meta}`. Exit codes: 0 done; 1 refused or
 failed (the error's `code` says which: `NOT_AUTHORIZED`, `CONFLICT`,
 `RATE_LIMITED`, `SERVER_ERROR`, with the server's own reason in
-`details.server_code`); 2 the login is missing or Gerrit refused it; 3 no
-such change, or one Gerrit does not show you; 4 bad arguments; 5 Patch
+`details.server_code`); 2 not signed in, the token is unknown or expired,
+or Gerrit refused gerrit-cli's login during `login`; 3 no such public
+fs/lustre-release change; 4 bad arguments; 5 Patch
 Watcher could not be reached. With several changes, one refusal does not
 stop the rest: each result is in the list, a refused one as
 `{"change", "error"}`, and the exit code is the first refusal's.
 
 ## The login
 
-It uses gerrit-cli's credentials: `GERRIT_USER` and `GERRIT_PASS` from the
-environment or `~/.config/gerrit-cli/.env`, and `--user SET` picks another
-credential set there, as with `gerrit --user`. The password is the Gerrit
-**HTTP** password (Gerrit: Settings > HTTP Credentials). Patch Watcher
-checks it with Gerrit on every new login and remembers a good one for ten
-minutes; it never stores the password. Each change is read with your own
-login, so a change Gerrit does not show you is "not found" here too.
+Your Gerrit password never goes to Patch Watcher. `pw-cli login` proves
+your account through Gerrit instead, and is needed once per machine (and
+again after 90 days):
 
-If `whoami` says `AUTH_FAILED`, the HTTP password is wrong or has been
-regenerated: fix the `.env`, do not retry in a loop. After five refused
-logins for one name in fifteen minutes the server stops asking Gerrit and
-answers `RATE_LIMITED` until the quarter hour is up.
+1. pw-cli asks Gerrit, with gerrit-cli's login, who you are.
+2. Patch Watcher gives a one-time code for that account.
+3. pw-cli sets your Gerrit account status to the code, waits for Patch
+   Watcher to read it back from Gerrit, and puts your old status back.
+   Others may see the code as your status for a second or two.
+4. Patch Watcher issues a token of its own, kept (mode 0600) in
+   `~/.config/pw-cli/tokens.json`. Every other command sends that token.
+   It opens Patch Watcher's tagger commands and nothing on Gerrit.
+
+`login` uses gerrit-cli's credentials, with Gerrit only: `GERRIT_USER` and
+`GERRIT_PASS` from the environment or `~/.config/gerrit-cli/.env`, and
+`--user SET` picks another credential set there, as with `gerrit --user`.
+The password is the Gerrit **HTTP** password (Gerrit: Settings > HTTP
+Credentials). A machine can hold tokens for several accounts: the one for
+`GERRIT_USER` is used, or the only one there; `PW_CLI_TOKEN` overrides
+both.
+
+If a command says `AUTH_MISSING` or `AUTH_FAILED`, run `pw-cli login`
+again; if `login` itself says `AUTH_FAILED`, the HTTP password in the
+`.env` is wrong. Five logins started for one name in fifteen minutes are
+the limit, so do not retry in a loop. If `login` was interrupted after
+setting your status, set it back on Gerrit by hand.
+`pw-cli logout --all` ends every token your account holds, on every
+machine.
 
 `PW_CLI_URL` points it at another Patch Watcher; the default is
 `https://patchwatcher.mulberrytree.us`. It must be https (or loopback),
-since the Gerrit password goes with every request.
+since the token goes with every request.
 
 ## Who may do what
 
@@ -67,7 +90,7 @@ whether you may start runs (`may_ask_for_runs`).
 - **Anyone with a Gerrit account** (a *retest tagger*): watch a change at
   retest or shepherd, or move it between them if nobody set it higher;
   stop, lower or halt a change they had the bot watch; release a halt
-  they set; give feedback; see the status of any change Gerrit shows them.
+  they set; give feedback; see the status of any change.
   Those whose Gerrit email is at ddn.com or whamcloud.com may also stop or
   lower a change someone else had watched at shepherd or below.
 - **Requesters and admins** (Patch Watcher's taggers, named by its
@@ -76,7 +99,7 @@ whether you may start runs (`may_ask_for_runs`).
 - **Anyone** may stop a change the bot took from someone else with a JIRA
   ticket, as the bot's notice on that change says.
 
-`status` shows any change Gerrit shows you, whoever watches it, and says
+`status` shows any public fs/lustre-release change, whoever watches it, and says
 with `may_change` and `halt.you_may_clear` what you could do about it.
 
 ## What the levels do

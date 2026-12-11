@@ -10,10 +10,17 @@ from click.testing import CliRunner
 from pw_cli import cli
 
 
+PW = "https://patchwatcher.mulberrytree.us"
+GERRIT = "https://review.whamcloud.com"
+TOKEN = "pwt_" + "t" * 48
+BEARER = f"Bearer {TOKEN}"
+
+
 class FakeResponse:
     def __init__(self, status, payload):
         self.status_code = status
         self._payload = payload
+        self.text = "" if payload is None else ")]}'\n" + json.dumps(payload)
 
     def json(self):
         if self._payload is None:
@@ -28,15 +35,24 @@ def env(monkeypatch, tmp_path):
     monkeypatch.setenv("GERRIT_CLI_ENV_FILE", str(tmp_path / "gerrit.env"))
     (tmp_path / "gerrit.env").write_text("")
     monkeypatch.delenv(cli.URL_ENV, raising=False)
+    monkeypatch.delenv(cli.TOKEN_ENV, raising=False)
+    monkeypatch.delenv("GERRIT_URL", raising=False)
+    tokens = tmp_path / "pw-cli" / "tokens.json"
+    monkeypatch.setenv(cli.TOKENS_ENV, str(tokens))
+    tokens.parent.mkdir()
+    tokens.write_text(json.dumps({PW: {"alice": {"token": TOKEN}}}))
+    return tokens
 
 
 def run(*args, answers=None):
-    """(exit code, decoded output, the requests made)."""
+    """(exit code, decoded output, the requests made: method, URL, body and
+    the login sent, a Gerrit (user, password) or a Patch Watcher Bearer)."""
     sent = []
     answers = list(answers or [])
 
     def fake(method, url, **kwargs):
-        sent.append((method, url, kwargs.get("json"), kwargs.get("auth")))
+        login = kwargs.get("auth") or (kwargs.get("headers") or {}).get("Authorization")
+        sent.append((method, url, kwargs.get("json"), login))
         answer = answers.pop(0)
         if isinstance(answer, Exception):
             raise answer
@@ -67,14 +83,71 @@ def test_not_a_change(value):
     assert exc.value.code == "INVALID_INPUT"
 
 
-def test_retest_sends_the_gerrit_login_and_the_level():
+def test_retest_sends_the_token_and_the_level_but_no_password():
     code, out, sent = run("retest", "69157", answers=[(200, {"change": 69157, "level": "retest"})])
     assert code == 0
     assert out == [{"change": 69157, "level": "retest"}]
     assert sent == [(
-        "POST", "https://patchwatcher.mulberrytree.us/tagger/v1/changes/69157/watch",
-        {"level": "retest"}, ("alice", "secret"),
+        "POST", f"{PW}/tagger/v1/changes/69157/watch", {"level": "retest"}, BEARER,
     )]
+
+
+def _login_answers(*, gerrit_url=GERRIT, account_id=883, finish=None):
+    return [
+        (200, {"_account_id": 883, "username": "alice"}),
+        (200, {"challenge": "c" * 32, "code": "Patch Watcher login 0123abcd",
+               "username": "alice", "account_id": account_id, "gerrit_url": gerrit_url}),
+        (200, "gone fishing"),
+        (200, "Patch Watcher login 0123abcd"),
+        finish or (200, {"token": "pwt_" + "n" * 48, "username": "alice",
+                         "expires": "2027-03-11T00:00:00+00:00"}),
+        (200, "gone fishing"),
+    ]
+
+
+def test_login_proves_the_account_through_gerrit_and_saves_the_token(env):
+    code, out, sent = run("login", answers=_login_answers())
+    assert code == 0, out
+    assert out["username"] == "alice"
+    assert [(method, url) for method, url, _, _ in sent] == [
+        ("GET", f"{GERRIT}/a/accounts/self"),
+        ("POST", f"{PW}/tagger/v1/login/start"),
+        ("GET", f"{GERRIT}/a/accounts/self/status"),
+        ("PUT", f"{GERRIT}/a/accounts/self/status"),
+        ("POST", f"{PW}/tagger/v1/login/finish"),
+        ("PUT", f"{GERRIT}/a/accounts/self/status"),
+    ]
+    # The password goes to Gerrit, and nothing at all to Patch Watcher.
+    for _, url, _, login in sent:
+        assert login == (("alice", "secret") if url.startswith(GERRIT) else None)
+    assert sent[3][2] == {"status": "Patch Watcher login 0123abcd"}
+    assert sent[5][2] == {"status": "gone fishing"}
+    assert json.loads(env.read_text())[PW]["alice"]["token"] == "pwt_" + "n" * 48
+    assert env.stat().st_mode & 0o777 == 0o600
+
+
+def test_login_puts_the_status_back_when_patch_watcher_refuses(env):
+    refused = (409, {"error": {"code": "status_not_set", "message": "no"}})
+    code, out, sent = run("login", answers=_login_answers(finish=refused))
+    assert code == 1 and out["code"] == "CONFLICT"
+    assert sent[-1][0] == "PUT" and sent[-1][2] == {"status": "gone fishing"}
+    assert json.loads(env.read_text())[PW]["alice"]["token"] == TOKEN
+
+
+@pytest.mark.parametrize("answers", [
+    _login_answers(gerrit_url="https://evil.example"), _login_answers(account_id=1),
+])
+def test_login_sets_no_status_for_another_gerrit_or_account(answers):
+    code, _, sent = run("login", answers=answers)
+    assert code != 0
+    assert [method for method, *_ in sent] == ["GET", "POST"]
+
+
+def test_logout_ends_the_token_and_forgets_it(env):
+    code, out, sent = run("logout", "--all", answers=[(200, {"tokens_ended": 3})])
+    assert code == 0 and out["tokens_ended"] == 3
+    assert sent == [("POST", f"{PW}/tagger/v1/logout", {"all": True}, BEARER)]
+    assert json.loads(env.read_text())[PW] == {}
 
 
 def test_halt_joins_the_reason_and_clear_halt_takes_a_note():
@@ -121,17 +194,29 @@ def test_a_login_failure_stops_a_list():
     assert (code, out["code"], len(sent)) == (2, "AUTH_FAILED", 1)
 
 
-def test_no_login_is_named_before_anything_is_sent(monkeypatch):
-    monkeypatch.delenv("GERRIT_PASS")
+def test_no_token_is_named_before_anything_is_sent(env):
+    env.unlink()
     code, out, sent = run("whoami")
     assert (code, out["code"], sent) == (2, "AUTH_MISSING", [])
+    assert "pw-cli login" in out["message"]
 
 
-def test_the_password_goes_only_over_https(monkeypatch):
+def test_the_token_is_chosen_by_gerrit_user(env, monkeypatch):
+    env.write_text(json.dumps({PW: {"alice": {"token": TOKEN}, "bob": {"token": "pwt_b"}}}))
+    monkeypatch.setenv("GERRIT_USER", "bob")
+    _, _, sent = run("whoami", answers=[(200, {})])
+    assert sent[0][3] == "Bearer pwt_b"
+    monkeypatch.setenv(cli.TOKEN_ENV, "pwt_env")
+    _, _, sent = run("whoami", answers=[(200, {})])
+    assert sent[0][3] == "Bearer pwt_env"
+
+
+def test_the_token_goes_only_over_https(monkeypatch):
     monkeypatch.setenv(cli.URL_ENV, "http://192.168.50.112:8080")
     code, out, sent = run("whoami")
     assert (code, out["code"], sent) == (1, "CONFIG_ERROR", [])
     monkeypatch.setenv(cli.URL_ENV, "http://127.0.0.1:8080/")
+    monkeypatch.setenv(cli.TOKEN_ENV, TOKEN)
     _, _, sent = run("whoami", answers=[(200, {})])
     assert sent[0][1] == "http://127.0.0.1:8080/tagger/v1/whoami"
 
