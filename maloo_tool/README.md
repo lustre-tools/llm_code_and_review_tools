@@ -119,6 +119,9 @@ maloo logs <test_set-UUID>
 maloo logs <test_set-UUID> --grep "test_81a"
 # Add the per-test debug_log (lctl dk), dmesg and test_log files
 maloo logs <test_set-UUID> --test-logs
+# The session logs of a test session (Autotest, console and syslog
+# logs); --name limits the download to the files that match a glob
+maloo logs --session <session-UUID> --name 'autotest_*'
 ```
 
 ## Output Format
@@ -191,7 +194,7 @@ follow-up commands.)
 
 | Command | Description |
 |---------|-------------|
-| `maloo logs <test_set-UUID>` | Download and extract test logs (optionally `--grep PATTERN`). `--test-logs` also fetches the per-test `debug_log`, `dmesg` and `test_log` files, which the archive omits |
+| `maloo logs <test_set-UUID>` | Download and extract test logs (optionally `--grep PATTERN`). The pattern is a Python regular expression, matched without regard to case, as `grep -Eai` does; `\|` also means or. The output gives `grep_searched`, the number of files searched, and `grep_errors` for a file it could not read. A file row with `"stub": true` is a log that Maloo did not keep. `--test-logs` also fetches the per-test `debug_log`, `dmesg` and `test_log` files, which the archive omits. `--session <session-UUID>` fetches the session logs of a test session instead: `autotest_execution.log`, `autotest_auster.log` and the console and syslog log of each node. `--name GLOB` (repeatable) fetches only the logs that match |
 
 ## LLM Context Awareness
 

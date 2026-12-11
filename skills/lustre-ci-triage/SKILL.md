@@ -83,13 +83,22 @@ not empty`), in the row as `cleanup_error`. By hand, it is
 `maloo logs <test_set_id>`, then
 `grep -A5 'start cleanup' <suite>.suite_log.*`.
 
+When Autotest ends a session ("Auster exited unexpectedly" and a suite
+FAIL with no failed subtest), read the session logs:
+`maloo logs --session <session_id> --name 'autotest_*' --grep 'completed with rc\|Finished at\|exited unexpectedly'`.
+Auster can end normally before the monitor reports its exit (LU-20973).
+Then `autotest_auster.log` ends with "auster: completed with rc 0". The
+"Finished at" line above it gives the time. That time is before the
+"Auster exited unexpectedly" line of `autotest_execution.log`.
+
 `maloo logs` extracts what Maloo kept, and Maloo does not always keep every
-node's console log. A missing one arrives as a stub of about 66 bytes whose
-whole content is "The requested log file ... was not found", and the command
-still exits 0. That is normal, not a tool failure -- but a grep over a stub
-finds nothing, which reads exactly like a clean log. Before trusting a no-hit,
-check which logs are stubs (`grep -l "was not found" console.*.log`) and treat
-those nodes' console logs as unavailable.
+node's console log. A missing log arrives as a stub of about 66 bytes:
+"The requested log file ... was not found". The command still exits 0.
+A stub is normal, not a tool failure. But a grep over a stub finds nothing,
+and that looks like a clean log. Before you trust a no-hit, look for
+`"stub": true` in `files`. Treat the console log of those nodes as
+unavailable. `grep_searched` gives the number of files that `--grep`
+searched.
 
 ## Decide whether the failure is yours
 

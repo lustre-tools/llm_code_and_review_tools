@@ -1,5 +1,6 @@
 """CLI entry point for Maloo test results tool."""
 
+import fnmatch
 import os
 import re
 import sys
@@ -119,11 +120,12 @@ def _session_for(
 
 def _refuse_session_id(
     client: MalooClient, given_id: str, wants: str, command: str,
-    pretty: bool,
+    pretty: bool, hint: str = "",
 ) -> None:
     """Fail with INVALID_INPUT if GIVEN_ID is a test session id.
 
     WANTS names the id kind the command takes, such as "test set".
+    HINT, if given, ends the message.
     """
     if not client.get_session(given_id):
         return
@@ -131,7 +133,8 @@ def _refuse_session_id(
         ErrorCode.INVALID_INPUT,
         f"{given_id} is a test session id, not a {wants} id. "
         f"`maloo session {given_id}` lists its test sets (suites[].id); "
-        f"`maloo failures {given_id}` lists the failed ones.",
+        f"`maloo failures {given_id}` lists the failed ones."
+        + (f" {hint}" if hint else ""),
         command, pretty,
         details={"id": given_id, "id_kind": "test_session"},
     )
@@ -2137,31 +2140,178 @@ def request_tests(
     _output(env, pretty)
 
 
+def _grep_regex(pattern: str) -> re.Pattern[str]:
+    """Compile a --grep PATTERN: a Python regular expression, which reads
+    as grep -E does, matched without regard to case.  GNU grep's \\| also
+    means "or", so a pattern written for grep keeps working.  Raises
+    re.error for a bad pattern."""
+    out = []
+    i = 0
+    while i < len(pattern):
+        pair = pattern[i:i + 2]
+        if pattern[i] == "\\" and len(pair) == 2:
+            out.append("|" if pair == "\\|" else pair)
+            i += 2
+        else:
+            out.append(pattern[i])
+            i += 1
+    return re.compile("".join(out), re.IGNORECASE)
+
+
+def _grep_files(
+    regex: re.Pattern[str], paths: list[str]
+) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
+    """Search each file for REGEX, as grep -ain does: every byte is text,
+    lines split at newline only, so the numbers agree with sed -n.
+
+    Returns one row for each file with a match, and one row for each
+    file that could not be read.
+    """
+    results: list[dict[str, Any]] = []
+    errors: list[dict[str, str]] = []
+    for fpath in paths:
+        matches = []
+        try:
+            with open(fpath, "rb") as fh:
+                for number, raw in enumerate(fh, 1):
+                    line = raw.decode("utf-8", errors="replace")
+                    line = line.rstrip("\r\n")
+                    if regex.search(line):
+                        matches.append(f"{number}:{line}")
+        except OSError as exc:
+            errors.append({"file": os.path.basename(fpath), "error": str(exc)})
+            continue
+        if matches:
+            results.append({
+                "file": os.path.basename(fpath),
+                "path": fpath,
+                "match_count": len(matches),
+                "matches": matches[:50],
+            })
+    return results, errors
+
+
+# Maloo serves a log it did not keep as a stub of about 66 bytes: "The
+# requested log file ... was not found".
+_STUB_MAX = 512
+
+
+def _is_stub(path: str) -> bool:
+    try:
+        if os.path.getsize(path) > _STUB_MAX:
+            return False
+        with open(path, "rb") as fh:
+            return b"was not found" in fh.read()
+    except OSError:
+        return False
+
+
+def _file_rows(paths: list[str]) -> list[dict[str, Any]]:
+    """One row for each file; "stub": true marks a log Maloo did not keep."""
+    rows = []
+    for f in paths:
+        row: dict[str, Any] = {
+            "name": os.path.basename(f),
+            "path": f,
+            "size": os.path.getsize(f) if os.path.isfile(f) else 0,
+        }
+        if _is_stub(f):
+            row["stub"] = True
+        rows.append(row)
+    return rows
+
+
+def _fetch_test_logs(
+    client: MalooClient, items: Iterable[dict[str, str]], output_dir: str,
+) -> list[str]:
+    """Download each /test_logs/<id> file into OUTPUT_DIR; return paths."""
+    os.makedirs(output_dir, exist_ok=True)
+    paths = []
+    for item in items:
+        dest = os.path.join(output_dir, os.path.basename(item["name"]))
+        with open(dest, "wb") as fh:
+            fh.write(client.download_test_log(item["id"]))
+        paths.append(dest)
+    return paths
+
+
+def _session_logs(
+    client: MalooClient, session_id: str, names: tuple[str, ...],
+    output_dir: str, pretty: bool,
+) -> dict[str, Any]:
+    """Download the "Session logs" of a test session's web page."""
+    try:
+        listed = client.list_session_logs(session_id)
+    except Exception as exc:
+        status = getattr(getattr(exc, "response", None), "status_code", None)
+        if status == 404:
+            _error(ErrorCode.SESSION_NOT_FOUND,
+                   f"{session_id} is not a test session id", "logs", pretty)
+        _error(ErrorCode.DOWNLOAD_FAILED, str(exc), "logs", pretty)
+    available = [item["name"] for item in listed]
+    chosen = [
+        item for item in listed
+        if not names or any(fnmatch.fnmatch(item["name"], n) for n in names)
+    ]
+    if names and not chosen:
+        _error(ErrorCode.NOT_FOUND,
+               f"no session log matches {', '.join(names)}",
+               "logs", pretty, details={"available": available})
+    try:
+        paths = _fetch_test_logs(client, chosen, output_dir)
+    except Exception as exc:
+        _error(ErrorCode.DOWNLOAD_FAILED, str(exc), "logs", pretty)
+    return {
+        "test_session_id": session_id,
+        "output_dir": output_dir,
+        "available": available,
+        "files": paths,
+    }
+
+
 @main.command()
-@click.argument("test_set_id")
+@click.argument("test_set_id", required=False)
+@click.option("--session", "session_id", type=str, default=None,
+              help="Fetch the session logs of this test session instead: "
+                   "autotest_execution.log, autotest_auster.log and each "
+                   "node's console and syslog log")
+@click.option("--name", "names", multiple=True, metavar="GLOB",
+              help="With --session, fetch only the logs whose name matches "
+                   "GLOB (repeatable), e.g. --name 'autotest_*'")
 @click.option("--output-dir", type=str, default=None,
               help="Directory to extract logs into "
-                   "(default: $TMPDIR/maloo_logs/<test_set_id>)")
+                   "(default: $TMPDIR/maloo_logs/<id>)")
 @click.option("--grep", "grep_pattern", type=str, default=None,
-              help="Search extracted logs for a pattern (grep -i)")
+              help="Search the logs for a Python regular expression, "
+                   "without regard to case (as grep -Eai does; \\| also "
+                   "means or). grep_searched counts the files searched; "
+                   "a file with \"stub\": true is a log Maloo did not keep")
 @click.option("--test-logs", is_flag=True,
               help="Also fetch the per-test debug_log (lctl dk), dmesg "
                    "and test_log files that the archive omits")
 @click.option("--pretty", is_flag=True, help="Pretty-print JSON")
 def logs(
-    test_set_id: str,
+    test_set_id: str | None,
+    session_id: str | None,
+    names: tuple[str, ...],
     output_dir: str | None,
     grep_pattern: str | None,
     test_logs: bool,
     pretty: bool,
 ) -> None:
-    """Download and extract test logs for a test set (suite).
+    """Download and extract test logs for a test set (suite), or the
+    session logs of a test session.
 
     TEST_SET_ID is the UUID of the test set. You can find it
     from 'maloo failures' or 'maloo session' output.  If the download
     fails for a test session id, the error says so (INVALID_INPUT).
 
-    Extracts under $TMPDIR, in a directory named for the test set:
+    --session SESSION_ID reads the "Session logs" of the test session
+    page instead.  When Autotest ended a session ("Auster exited
+    unexpectedly"), autotest_execution.log and autotest_auster.log tell
+    a real death of Auster from a late report of the monitor.
+
+    Extracts under $TMPDIR, in a directory named for the id:
     every suite's archive holds the same console.*.log names, so a
     shared directory has one extraction overwriting another's.
 
@@ -2171,91 +2321,82 @@ def logs(
       maloo logs <test_set_id> --grep "test_81a"
       maloo logs <test_set_id> --output-dir /tmp/my_logs
       maloo logs <test_set_id> --test-logs
+      maloo logs --session <session_id> --name 'autotest_*'
     """
+    if bool(test_set_id) == bool(session_id):
+        _error(ErrorCode.INVALID_INPUT,
+               "give exactly one of TEST_SET_ID and --session SESSION_ID",
+               "logs", pretty)
+    if session_id and test_logs:
+        _error(ErrorCode.INVALID_INPUT,
+               "--test-logs is for a test set, not --session",
+               "logs", pretty)
+    if names and not session_id:
+        _error(ErrorCode.INVALID_INPUT, "--name needs --session",
+               "logs", pretty)
+    regex = None
+    if grep_pattern is not None:
+        try:
+            regex = _grep_regex(grep_pattern)
+        except re.error as exc:
+            _error(ErrorCode.INVALID_INPUT,
+                   f"bad --grep pattern {grep_pattern!r}: {exc}",
+                   "logs", pretty)
+    the_id = session_id or test_set_id
+    assert the_id is not None
     if output_dir is None:
         output_dir = os.path.join(
-            tempfile.gettempdir(), "maloo_logs", test_set_id
+            tempfile.gettempdir(), "maloo_logs", the_id
         )
 
     client = _make_client()
 
-    try:
-        data = client.download_logs(test_set_id)
-    except Exception as exc:
+    if session_id:
+        result = _session_logs(client, session_id, names, output_dir, pretty)
+        extracted_files = result["files"]
+    else:
+        assert test_set_id is not None
         try:
-            _refuse_session_id(client, test_set_id, "test set", "logs", pretty)
-        except Exception:
-            pass
-        _error(ErrorCode.DOWNLOAD_FAILED, str(exc), "logs", pretty)
-        return
-
-    extracted_files = _extract_archive(data, output_dir, test_set_id)
-
-    if test_logs:
-        try:
-            have = {os.path.basename(f) for f in extracted_files}
-            for item in client.list_test_logs(test_set_id):
-                if item["name"] in have:
-                    continue
-                dest = os.path.join(
-                    output_dir, os.path.basename(item["name"])
-                )
-                with open(dest, "wb") as fh:
-                    fh.write(client.download_test_log(item["id"]))
-                extracted_files.append(dest)
+            data = client.download_logs(test_set_id)
         except Exception as exc:
+            try:
+                _refuse_session_id(
+                    client, test_set_id, "test set", "logs", pretty,
+                    hint=f"`maloo logs --session {test_set_id}` fetches "
+                         "its session logs.")
+            except Exception:
+                pass
             _error(ErrorCode.DOWNLOAD_FAILED, str(exc), "logs", pretty)
             return
 
-    # Optional grep
-    grep_results: list[dict[str, Any]] = []
-    if grep_pattern and extracted_files:
-        import subprocess
+        extracted_files = _extract_archive(data, output_dir, test_set_id)
 
-        for fpath in extracted_files:
-            if not os.path.isfile(fpath):
-                continue
+        if test_logs:
             try:
-                proc = subprocess.run(
-                    ["grep", "-in", grep_pattern, fpath],
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                    timeout=30,
+                have = {os.path.basename(f) for f in extracted_files}
+                extracted_files += _fetch_test_logs(
+                    client,
+                    (item for item in client.list_test_logs(test_set_id)
+                     if item["name"] not in have),
+                    output_dir,
                 )
-                if proc.returncode == 0:
-                    lines = proc.stdout.decode(
-                        "utf-8", errors="replace"
-                    ).strip().split("\n")
-                    grep_results.append({
-                        "file": os.path.basename(fpath),
-                        "path": fpath,
-                        "match_count": len(lines),
-                        "matches": lines[:50],
-                    })
-            except Exception:
-                pass
+            except Exception as exc:
+                _error(ErrorCode.DOWNLOAD_FAILED, str(exc), "logs", pretty)
+                return
+        result = {
+            "test_set_id": test_set_id,
+            "output_dir": output_dir,
+            "archive_size": len(data),
+        }
 
-    result: dict[str, Any] = {
-        "test_set_id": test_set_id,
-        "output_dir": output_dir,
-        "archive_size": len(data),
-        "files": [
-            {
-                "name": os.path.basename(f),
-                "path": f,
-                "size": (
-                    os.path.getsize(f)
-                    if os.path.isfile(f)
-                    else 0
-                ),
-            }
-            for f in extracted_files
-        ],
-    }
-
-    if grep_pattern:
+    result["files"] = _file_rows(extracted_files)
+    if regex is not None:
+        files = [f for f in extracted_files if os.path.isfile(f)]
         result["grep_pattern"] = grep_pattern
-        result["grep_results"] = grep_results
+        result["grep_results"], errors = _grep_files(regex, files)
+        result["grep_searched"] = len(files)
+        if errors:
+            result["grep_errors"] = errors
 
     env = success_response(result, TOOL_NAME, "logs")
     _output(env, pretty)

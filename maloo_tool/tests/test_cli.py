@@ -11,6 +11,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
+import requests
 from click.testing import CliRunner
 
 from maloo_tool.cli import (
@@ -475,7 +476,9 @@ class TestIdKinds:
         mock_client.download_logs.side_effect = Exception("404 Not Found")
         result = runner.invoke(main, ["logs", SID_1])
         assert result.exit_code == 4
-        assert "is a test session id" in json.loads(result.output)["message"]
+        message = json.loads(result.output)["message"]
+        assert "is a test session id" in message
+        assert f"maloo logs --session {SID_1}" in message
 
     def test_logs_other_failure_keeps_download_failed(self, runner, mock_client):
         mock_client.download_logs.side_effect = Exception("404 Not Found")
@@ -1470,6 +1473,79 @@ class TestLogs:
         mock_client.download_test_log.assert_called_once_with("b")
         assert (tmp_path / "s.test_1.debug_log.n1.1.log").read_bytes() == b"dk\n"
 
+    def test_logs_session_fetches_matching_session_logs(
+            self, runner, mock_client, tmp_path):
+        mock_client.list_session_logs.return_value = [
+            {"name": "autotest_auster.log", "id": "a"},
+            {"name": "autotest_execution.log", "id": "b"},
+            {"name": "console.n1.log", "id": "c"},
+        ]
+        mock_client.download_test_log.side_effect = {
+            "a": b"auster: completed with rc 0\n",
+            "b": b"Auster exited unexpectedly\n",
+        }.get
+        result = runner.invoke(main, [
+            "logs", "--session", SID_1, "--name", "autotest_*",
+            "--output-dir", str(tmp_path), "--grep", "rc 0"])
+        assert result.exit_code == 0, result.output
+        data = json.loads(result.output)
+        assert data["test_session_id"] == SID_1
+        assert data["available"] == [
+            "autotest_auster.log", "autotest_execution.log", "console.n1.log"]
+        assert [f["name"] for f in data["files"]] == [
+            "autotest_auster.log", "autotest_execution.log"]
+        assert data["grep_results"][0]["matches"] == [
+            "1:auster: completed with rc 0"]
+        mock_client.download_logs.assert_not_called()
+
+    def test_logs_grep_reads_a_log_grep_calls_binary(
+            self, runner, mock_client, tmp_path):
+        """A stray non-text byte makes grep print "binary file matches"
+        and no line; -a keeps the lines."""
+        mock_client.list_session_logs.return_value = [
+            {"name": "autotest_auster.log", "id": "a"}]
+        mock_client.download_test_log.return_value = (
+            b"\x00junk\nauster: completed with rc 0\n")
+        result = runner.invoke(main, [
+            "logs", "--session", SID_1, "--output-dir", str(tmp_path),
+            "--grep", "completed with rc"])
+        data = json.loads(result.output)
+        assert data["grep_results"][0]["matches"] == [
+            "2:auster: completed with rc 0"]
+
+    def test_logs_session_no_name_matches(self, runner, mock_client):
+        mock_client.list_session_logs.return_value = [
+            {"name": "autotest_auster.log", "id": "a"}]
+        result = runner.invoke(main, [
+            "logs", "--session", SID_1, "--name", "nope*"])
+        assert result.exit_code == 3
+        err = json.loads(result.output)
+        assert err["code"] == "NOT_FOUND"
+        assert err["details"]["available"] == ["autotest_auster.log"]
+        mock_client.download_test_log.assert_not_called()
+
+    def test_logs_session_unknown_id(self, runner, mock_client):
+        resp = requests.Response()
+        resp.status_code = 404
+        mock_client.list_session_logs.side_effect = requests.HTTPError(
+            "404 Client Error", response=resp)
+        result = runner.invoke(main, ["logs", "--session", SID_1])
+        assert result.exit_code == 3
+        assert json.loads(result.output)["code"] == "SESSION_NOT_FOUND"
+
+    @pytest.mark.parametrize("args", [
+        [],
+        [TSID_1, "--session", SID_1],
+        ["--session", SID_1, "--test-logs"],
+        [TSID_1, "--name", "autotest_*"],
+    ])
+    def test_logs_refuses_bad_combinations(self, runner, mock_client, args):
+        result = runner.invoke(main, ["logs", *args])
+        assert result.exit_code == 4
+        assert json.loads(result.output)["code"] == "INVALID_INPUT"
+        mock_client.download_logs.assert_not_called()
+        mock_client.list_session_logs.assert_not_called()
+
     def test_logs_download_error(self, runner, mock_client):
         """Logs command should handle download failures."""
         mock_client.download_logs.side_effect = Exception("connection timeout")
@@ -1850,6 +1926,54 @@ class TestLogsGrep:
         assert env["ok"] is True
         assert env["data"]["grep_results"] == []
 
+
+    def _grep_session_log(self, mock_client, tmp_path, content, pattern):
+        mock_client.list_session_logs.return_value = [
+            {"name": "autotest_auster.log", "id": "a"}]
+        mock_client.download_test_log.return_value = content
+        return CliRunner().invoke(main, ["logs", "--session", SID_1, "--output-dir",
+            str(tmp_path), "--grep", pattern])
+
+    @pytest.mark.parametrize("pattern", [
+        "rc 0\\|nothing",      # GNU grep's \| still means or
+        "nothing|rc 0",         # as grep -E
+        "-110",                 # not taken as an option
+        r"\(osc_request.c:12\)",
+        "AUSTER: COMPLETED",    # case does not matter
+    ])
+    def test_logs_grep_dialect(self, mock_client, tmp_path, pattern):
+        result = self._grep_session_log(
+            mock_client, tmp_path,
+            b"auster: completed with rc 0 -110 (osc_request.c:12)\n",
+            pattern)
+        data = json.loads(result.output)
+        assert data["grep_results"][0]["match_count"] == 1, pattern
+        assert data["grep_searched"] == 1
+
+    def test_logs_grep_line_numbers_agree_with_sed(self, mock_client, tmp_path):
+        """Only a newline ends a line: a form feed or a CR inside a line
+        does not, so the numbers agree with grep -n and sed -n."""
+        result = self._grep_session_log(
+            mock_client, tmp_path, b"a\x0cb\r\nc\rd\nhit\r\n", "hit")
+        data = json.loads(result.output)
+        assert data["grep_results"][0]["matches"] == ["3:hit"]
+
+    def test_logs_bad_grep_pattern_fails_before_download(
+            self, runner, mock_client):
+        result = runner.invoke(main, ["logs", TSID_1, "--grep", "foo("])
+        assert result.exit_code == 4
+        assert json.loads(result.output)["code"] == "INVALID_INPUT"
+        mock_client.download_logs.assert_not_called()
+
+    def test_logs_marks_a_stub_log(self, mock_client, tmp_path):
+        result = self._grep_session_log(
+            mock_client, tmp_path,
+            b"The requested log file console.n1.log was not found\n",
+            "LBUG")
+        data = json.loads(result.output)
+        assert data["files"][0]["stub"] is True
+        assert data["grep_results"] == []
+        assert data["grep_searched"] == 1
 
 # -- sessions command: additional coverage --
 

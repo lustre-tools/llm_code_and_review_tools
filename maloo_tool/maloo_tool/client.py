@@ -1370,8 +1370,26 @@ class MalooClient:
         Returns:
             A list of {"name": file name, "id": test_log UUID}.
         """
+        return self._list_page_logs(f"/test_sets/{test_set_id}", timeout)
+
+    def list_session_logs(
+        self, session_id: str, timeout: int = 60
+    ) -> list[dict[str, str]]:
+        """List the "Session logs" linked on a test session's web page:
+        autotest_execution.log, autotest_auster.log and each node's
+        console and syslog log.  The REST API does not give them.
+
+        Returns:
+            A list of {"name": file name, "id": test_log UUID}.
+        """
+        return self._list_page_logs(f"/test_sessions/{session_id}", timeout)
+
+    def _list_page_logs(
+        self, path: str, timeout: int
+    ) -> list[dict[str, str]]:
+        """Parse the /test_logs/<id>/download links of a web page."""
         resp = self._web_fetch(
-            f"{self.config.base_url}/test_sets/{test_set_id}",
+            f"{self.config.base_url}{path}",
             timeout=timeout,
             expect_html=True,
         )
