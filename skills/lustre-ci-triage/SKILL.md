@@ -321,7 +321,8 @@ Rules that matter:
   patchset's build is gone (Jenkins keeps them only so long), and no
   retest of it can ever run. Give it a new build: if the change is behind
   its branch, rebase onto the tip and upload the new patchset; if it is
-  already current, or a rebase would drop unmerged parents in a series,
+  already current, or a rebase would drop unmerged parents in a series
+  (an open empty merge, such as a master-next tier merge, counts),
   post exactly `BUILD` as a change comment
   (`gerrit message <change> BUILD`).
 

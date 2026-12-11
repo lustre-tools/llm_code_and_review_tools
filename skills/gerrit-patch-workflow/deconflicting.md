@@ -78,8 +78,10 @@ known once it lands. Rebase it locally as below, then rerun with
   other (`at`, `files`). No rebase of the change fixes that: the series
   owners have to agree, so report it.
 
-A merge change (two parents, uploaded only so a change can be built on
-two series) never lands: a change on one is checked as landing both
+A merge change (two or more parents, uploaded only so a change can be
+built on several series) never lands, and the change on it is not
+rebased off it when those series land: see "Changes on an empty merge"
+in SKILL.md.  A change on one is checked as landing each
 series, one after the other, then itself (`own_stack.parents` ends in
 `{cn, merge: true, parents}`). Never run `gc conflicts` on the merge
 itself; run it on the change on top of it.
