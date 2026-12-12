@@ -993,6 +993,19 @@ over `active_days`.
 `--table` is `--compact` with one text row per candidate in ranked order
 (`columns` names the fields: eligible or hold, senior, Reviewed-by on the
 files, last review, tree-wide `reviews_12m`, load and asks).
+`--summary` is the shortest view, a few hundred bytes to about 2 KB:
+`eligible`, one line per person with no hold who is not on the change,
+in the tool's order (`order`), each with name, email, `#account_id`,
+score, Reviewed-by on the files (`rev`), last review, and with `--load`
+or `--asked` balanced, waiting and pending asks; `held`, one line per
+held person ending in the hold reasons; `on_change`; `excluded` names
+grouped by reason; and `maintainers` with where each stands. It wins
+over `--compact` and `--table`.
+
+```
+"eligible": ["1 Jian Yu <yujian@whamcloud.com> #2 score=10 rev=4 last=2026-10-02 bal=2.8 waiting=3 pending=0 senior", ...],
+"held": ["Andreas Dilger <adilger@whamcloud.com> #1 score=24 rev=11 last=2026-11-30 bal=1.2 waiting=40 pending=9 senior: 9 asks already waiting on them"],
+```
 
 `--email-domain DOMAIN` (repeatable) keeps only the people whose Gerrit
 account has a preferred email in one of the domains. The match is on the

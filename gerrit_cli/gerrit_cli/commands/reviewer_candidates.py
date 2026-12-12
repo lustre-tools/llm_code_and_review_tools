@@ -434,6 +434,13 @@ MAINTAINER_COLUMNS = ("name <email> R|M where [sections]: where is "
 
 def maintainer_row(m):
     """One short line for a person MAINTAINERS names for the files."""
+    return (f"{m.get('name')} <{m.get('email') or ''}> {m.get('role')} "
+            f"{_maintainer_where(m)} [{'; '.join(m.get('sections') or [])}]")
+
+
+def _maintainer_where(m):
+    """Where a MAINTAINERS person stands: rank:N, on_change:ROLE,
+    excluded:REASON, hold:REASONS or not_listed."""
     if m.get("on_change"):
         where = "on_change:" + str(m["on_change"])
     elif m.get("excluded"):
@@ -444,8 +451,7 @@ def maintainer_row(m):
         where = "hold:" + _hold_text(m["hold"])
     else:
         where = "not_listed"
-    return (f"{m.get('name')} <{m.get('email') or ''}> {m.get('role')} "
-            f"{where} [{'; '.join(m.get('sections') or [])}]")
+    return where
 
 
 def _hold_text(hold):
@@ -502,6 +508,94 @@ def table_data(data, on_change):
     out["maintainer_columns"] = MAINTAINER_COLUMNS
     out["maintainers"] = [maintainer_row(m)
                           for m in data.get("maintainers") or []]
+    return out
+
+
+def _number(value):
+    """A score field as short as it reads: 3.0 as 3, None as -."""
+    if value is None:
+        return "-"
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))
+    return str(value)
+
+
+def summary_row(entry, rank=None):
+    """One short line for a candidate in --summary: who (name, the address
+    to add them by and the Gerrit account), the key score fields, and any
+    marks; held people end in their reasons."""
+    email = entry.get("add_as") or entry.get("email") or ""
+    account = entry.get("account_id")
+    row = f"{rank} " if rank is not None else ""
+    row += f"{entry.get('name')} <{email}> #{account if account is not None else '-'}"
+    row += (f" score={_number(entry.get('score'))}"
+            f" rev={_number(entry.get('reviewed'))}"
+            f" last={entry.get('last_reviewed') or '-'}")
+    if "balanced" in entry:
+        row += f" bal={_number(entry['balanced'])}"
+    if "load" in entry:
+        row += f" waiting={_number((entry['load'] or {}).get('waiting'))}"
+    if entry.get("asked"):
+        row += f" pending={_number(entry['asked'].get('pending'))}"
+    marks = [m for m in ("senior", "fixes", "newcomer", "inactive",
+                         "maintainer") if entry.get(m)]
+    if account is None and "load" in entry:
+        marks.append("no_account")   # load and holds unknown
+    if marks:
+        row += " " + ",".join(marks)
+    hold = entry.get("hold")
+    if hold:
+        row += ": " + ("; ".join(hold) if isinstance(hold, (list, tuple))
+                       else str(hold))
+    return row
+
+
+def summary_data(data, on_change):
+    """The --summary payload, a few hundred bytes to a couple of KB:
+    eligible people in the tool's order (the order field), one line each;
+    held people with their reasons; who is on the change; excluded names
+    grouped by reason; and the MAINTAINERS people with where they stand.
+    No order_rule, files, factors or per-field objects
+    (fb-2f3a44bece9a, fb-ecb01caf8cc3, fb-50327d70bed9 and others)."""
+    out = {key: data[key] for key in (
+        "change_number", "order", "window_months", "widened_from",
+        "email_domains", "domain_unchecked") if key in data}
+    if data.get("paths_without_history"):
+        out["paths_without_history"] = data["paths_without_history"]
+    candidates = data["candidates"]
+    eligible = [c for c in candidates
+                if not c.get("hold") and not c.get("on_change")]
+    out["eligible"] = [summary_row(c, i) for i, c in enumerate(eligible, 1)]
+    held = [summary_row(c) for c in candidates
+            if c.get("hold") and not c.get("on_change")]
+    held += [f"{h.get('name')} <{h.get('email') or ''}> (cut by --limit): "
+             + "; ".join(h.get("hold") or [])
+             for h in data.get("held_omitted") or []]
+    out["held"] = held
+    out["on_change"] = [f"{name} {role}" for name, _email, role in on_change]
+    excluded = {}
+    for e in data["excluded"]:
+        excluded.setdefault(e.get("reason") or "excluded", []).append(
+            e.get("name"))
+    out["excluded"] = excluded
+    # rank in maintainers counts every listed candidate; here say the
+    # eligible rank, or held, so it matches the lines above.
+    eligible_rank = {id(c): i for i, c in enumerate(eligible, 1)}
+    rows = []
+    for m in data.get("maintainers") or []:
+        where = _maintainer_where(m)
+        rank = m.get("rank")
+        if (not m.get("on_change") and not m.get("excluded") and rank
+                and 0 < rank <= len(candidates)):
+            listed = candidates[rank - 1]
+            where = (f"eligible:{eligible_rank[id(listed)]}"
+                     if id(listed) in eligible_rank else "held")
+        rows.append(f"{m.get('name')} {m.get('role')} {where}")
+    out["maintainers"] = rows
+    out["legend"] = ("eligible: rank name <email> #account_id score "
+                     "rev(Reviewed-by on the files) last(review) [bal "
+                     "waiting pending] marks; held ends in its reasons; "
+                     "'gc explain reviewer-candidates' for the fields")
     return out
 
 
@@ -662,7 +756,9 @@ def cmd_reviewer_candidates(args):
         data["maintainers"] = mark_maintainers(
             maintainers, candidates, excluded, on_change,
             data.get("held_omitted") or [])
-        if getattr(args, "table", False):
+        if getattr(args, "summary", False):
+            data = summary_data(data, on_change)
+        elif getattr(args, "table", False):
             data = table_data(data, on_change)
         elif getattr(args, "compact", False):
             data = compact_data(data, on_change)

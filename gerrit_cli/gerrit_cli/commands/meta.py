@@ -695,6 +695,19 @@ hold. At the top, the change, owner, commit_author, order and
 paths_without_history, and on_change: everyone on the change now but the
 owner, [{name, email, role}]. excluded keeps name, email and reason. Files,
 aliases, factors and the paths examined are left out.
+
+--summary is the shortest view, a few hundred bytes to about 2 KB, for
+choosing at a glance. eligible is one line per person with no hold who is
+not on the change, in the tool's order (order: score, or balanced with
+--load or --asked), numbered from 1: "RANK name <email> #account_id
+score=S rev=R last=DATE [bal=B waiting=W pending=P] marks" (the email is
+add_as when the history's is stale; marks: senior, fixes, newcomer,
+inactive, maintainer, no_account). held is one line per held person not on
+the change, ending in ": " and the hold reasons; held_omitted people are
+marked "(cut by --limit)". on_change is "name ROLE", excluded is {reason:
+[names]}, and maintainers is "name R|M where", where being eligible:N,
+held, on_change:ROLE, excluded:REASON or not_listed. order_rule, files and
+factors are left out. It wins over --compact and --table.
 """,
         "examples": [
             {
@@ -720,6 +733,10 @@ aliases, factors and the paths examined are left out.
             {
                 "command": "gc reviewer-candidates 12345 --limit 15 --load --asked asks.json --table",
                 "description": "One text row per candidate in ranked order; columns names the fields",
+            },
+            {
+                "command": "gc reviewer-candidates 12345 --limit 30 --load --asked asks.json --summary",
+                "description": "Eligible people in order, one line each, then held ones with their reasons",
             },
         ],
         "related": ["reviewers", "add-reviewer", "find-user"],

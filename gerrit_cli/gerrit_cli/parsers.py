@@ -954,6 +954,16 @@ def add_reviewer_candidates_parser(subparsers):
                              "hold/on_change, senior, Reviewed-by on the "
                              "files, last review, tree-wide reviews in 12 "
                              "months, load and asks); see columns")
+    parser.add_argument("--summary", action="store_true",
+                        help="Shortest view, a few hundred bytes to ~2 KB: "
+                             "the eligible people in the tool's order (order "
+                             "says score or balanced), one line each with "
+                             "name, email, #account_id, score, Reviewed-by "
+                             "on the files, last review, balanced, waiting, "
+                             "pending asks and marks; held people with their "
+                             "reasons; who is on the change; excluded names "
+                             "by reason; MAINTAINERS people. Wins over "
+                             "--compact and --table")
     parser.add_argument("--load", action="store_true",
                         help="Read each listed candidate's review load from "
                              "Gerrit and order by balanced (two queries a "

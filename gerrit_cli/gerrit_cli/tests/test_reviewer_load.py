@@ -450,3 +450,84 @@ def test_a_stale_history_email_is_added_by_the_accounts_own(monkeypatch):
     assert people[0]["account_id"] == 119
     assert people[0]["add_as"] == "azhuravlev@thelustrecollective.com"
     assert "add_as" not in people[1]      # listed email is the account's
+
+
+def test_summary_is_the_eligible_order_then_held_with_reasons(
+    monkeypatch, capsys, repo, tmp_path,  # noqa: F811
+):
+    """fb-2f3a44bece9a, fb-ecb01caf8cc3, fb-50327d70bed9 and others: even
+    --compact ran to 13-27 KB, mostly per-candidate detail; runs wanted the
+    eligible people in order, the held ones with their reasons, in a few
+    hundred bytes."""
+    from .test_reviewer_candidates import _commit
+    for when, who in (("2026-09-01T00:00:00", ("Amir Shehata", "as@x.org")),
+                      ("2026-09-02T00:00:00", ("Lai Siyao", "ls@x.org"))):
+        _commit(repo, "lustre/llite/file.c", ("Some One", "so@x.org"),
+                when, reviewers=[who])
+    code, full = _run(monkeypatch, capsys, repo)
+    top = next(c for c in full["candidates"] if not c["on_change"])
+    asks = tmp_path / "asks.json"
+    asks.write_text(json.dumps({"by": "Patrickbot", "people": [{
+        "email": top["email"], "asked": 20, "answered": 5, "pending": 10,
+        "asked_14d": 10, "last_asked": "2026-11-01T00:00:00Z"}]}))
+    code, comp = _run(monkeypatch, capsys, repo, asked=str(asks),
+                      compact=True)
+    code, data = _run(monkeypatch, capsys, repo, asked=str(asks),
+                      compact=True, table=True, summary=True)
+    assert code == 0 and data["order"] == "balanced"
+    assert "candidates" not in data and "order_rule" not in data
+    # The order is the tool's own: eligible as the full output lists it.
+    names = [row.split(" <")[0].split(" ", 1)[1] for row in data["eligible"]]
+    assert names == comp["eligible"]
+    for rank, row in enumerate(data["eligible"], 1):
+        assert row.startswith(f"{rank} ") and " score=" in row
+        assert " bal=" in row and " rev=" in row and "\n" not in row
+    # A held person shows the reason, and is not in eligible.
+    held = [h for h in data["held"] if h.startswith(top["name"] + " <")]
+    assert held and held[0].endswith(": 10 asks already waiting on them")
+    assert top["name"] not in names
+    assert all(isinstance(e, str) for e in data["on_change"])
+    assert all(isinstance(v, list) for v in data["excluded"].values())
+    assert data["eligible"] and data["held"]
+    assert len(json.dumps(data)) < len(json.dumps(comp)) / 2
+    assert len(json.dumps(data)) < len(json.dumps(full)) / 4
+
+
+def test_summary_of_thirty_people_fits_in_about_two_kb():
+    from gerrit_cli.commands.reviewer_candidates import summary_data
+    people = []
+    for i in range(30):
+        people.append({
+            "name": f"Person {i:02d}", "email": f"p{i}@example.com",
+            "account_id": 1000 + i, "score": 40 - i, "reviewed": 15 - i // 2,
+            "last_reviewed": "2026-11-01", "on_change": None,
+            "balanced": round(6.0 - i / 10, 2),
+            "load": {"waiting": i, "reviewed": 30, "window_days": 30},
+            "asked": {"asked": 2, "answered": 1, "pending": 1},
+            "hold": ["7 asks already waiting on them"] if i >= 20 else None,
+            "files": [{"path": f"lustre/llite/f{j}.c", "reviewed": 2,
+                       "authored": 1} for j in range(8)],
+            "factors": {"queue": 0.5, "asks": 0.8, "answers": 1.0},
+        })
+    data = {"change_number": 1, "order": "balanced", "candidates": people,
+            "excluded": [{"name": "Maloo", "reason": "bot"},
+                         {"name": "Owner", "reason": "owner"}],
+            "held_omitted": [{"name": "Gate Keeper", "email": "g@x",
+                              "hold": ["on nearly every commit"]}],
+            "maintainers": [{"name": "Person 03", "role": "R", "rank": 4},
+                            {"name": "Person 25", "role": "M", "rank": 26},
+                            {"name": "Old Hand", "role": "R", "rank": None}]}
+    out = summary_data(data, [("Rev Iewer", "r@x", "REVIEWER")])
+    assert [r.split(" ")[2] for r in out["eligible"]] == [
+        f"{i:02d}" for i in range(20)]
+    assert out["eligible"][0].startswith("1 Person 00 <p0@example.com> #1000 ")
+    assert len(out["held"]) == 11
+    assert out["held"][-1] == ("Gate Keeper <g@x> (cut by --limit): "
+                               "on nearly every commit")
+    assert out["maintainers"] == ["Person 03 R eligible:4",
+                                  "Person 25 M held", "Old Hand R not_listed"]
+    assert out["excluded"] == {"bot": ["Maloo"], "owner": ["Owner"]}
+    assert out["on_change"] == ["Rev Iewer REVIEWER"]
+    # About 120 bytes a person: ~1.2 KB at the default --limit 10.
+    assert len(json.dumps(out)) < 4000
+    assert len(json.dumps(out)) < len(json.dumps(data)) / 5
