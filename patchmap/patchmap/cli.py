@@ -11,6 +11,7 @@ takes a lock so concurrent sessions do not clobber each other.
   patchmap set --patch 71234 --state "PS2 in CI"   # row found by patch...
   patchmap set --dir ~/src/x.wt/LU-123-foo --patch 71234   # ...or by dir
   patchmap show [--mine | --session ID | --stale] [--json] [--local]
+  patchmap list ...         # the same as show
   patchmap get KEY [--local]   # KEY: patch number, dir, or branch
   patchmap rm KEY
   patchmap title            # this session's name, as show prints it
@@ -821,7 +822,7 @@ def build_parser():
     s.add_argument("--clear", action="append", choices=FIELDS, help="drop a field from the row")
     s.add_argument("--take", action="store_true", help="make this session the row's owner")
     s.set_defaults(func=cmd_set)
-    s = sub.add_parser("show", help='print rows as NNNNN ("TICKET desc"), with their links')
+    s = sub.add_parser("show", aliases=["list"], help='print rows as NNNNN ("TICKET desc"), with their links')
     s.add_argument("--mine", action="store_true", help="only this session's rows ($CLAUDE_CODE_SESSION_ID)")
     s.add_argument("--session", help="only rows of a session (id prefix or title text)")
     s.add_argument("--stale", action="store_true", help="only rows whose worktree on this host is gone")
@@ -847,6 +848,10 @@ def main(argv=None):
     args = build_parser().parse_args(argv)
     # the subcommand's own words, without --on
     args.argv = argv[argv.index(args.cmd) + 1 :] if args.cmd in argv else []
+    # "list" is show by another name, as in `ltvm list`; a remote host's
+    # patchmap may be older and know only "show"
+    if args.cmd == "list":
+        args.cmd = "show"
     if args.on and args.cmd != "title" and args.on not in (short_host(), socket.gethostname()):
         dest = remotes(load_config()).get(args.on, {"ssh": args.on})["ssh"]
         sys.exit(subprocess.run(remote_argv(dest, [args.cmd, *args.argv], args, worktree_here=False)).returncode)

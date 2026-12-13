@@ -227,6 +227,24 @@ class TestSessionLabel:
         (row,) = json.loads(run(capsys, "show", "--json"))
         assert row["label"] == '1 ("LU-9 x")' and row["session_label"] == '"T" (s1)' and row["dir_gone"] is False
 
+    def test_list_is_show(self, capsys):
+        run(capsys, "set", "--patch", "1", "--lu", "LU-9", "--desc", "x", "--session", "s1")
+        assert run(capsys, "list", "--json") == run(capsys, "show", "--json")
+        assert run(capsys, "list", "--no-pager") == run(capsys, "show", "--no-pager")
+
+    def test_list_runs_on_another_host_as_show(self, monkeypatch):
+        """The other host's patchmap may be older and know only show."""
+        seen = []
+
+        class Done:
+            returncode = 0
+
+        monkeypatch.setattr(cli.subprocess, "run", lambda argv, **kw: seen.append(argv) or Done())
+        with pytest.raises(SystemExit):
+            cli.main(["--on", "sookie", "list", "--local"])
+        far = shlex.split(seen[0][-1])
+        assert far[far.index("patchmap") + 1 :] == ["show", "--local"]
+
 
 class TestRemote:
     def test_set_sends_who_is_asking_not_an_owner(self, isolated, monkeypatch):
