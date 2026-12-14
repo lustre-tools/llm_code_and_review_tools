@@ -47,6 +47,7 @@ _ENV_VARS = {
     "lean": "LREVIEW_LEAN",
     "preload": "LREVIEW_PRELOAD",
     "lenses": "LREVIEW_LENSES",
+    "conflicts": "LREVIEW_CONFLICTS",
     "backport": "LREVIEW_BACKPORT",
     "stall_timeout": "LREVIEW_STALL_TIMEOUT",
     "results_dir": "LREVIEW_RESULTS_DIR",

@@ -245,6 +245,11 @@ Other agents run without lenses unless `--lenses` is given (agy only);
 `DEFAULT_LENS_AGENTS` in `lreview/defaults.py` lists the agents that get
 them by default. See `lreview/docs/lens-review-evaluation.md`.
 
+`--conflicts` (on by default; `--no-conflicts`) runs `gerrit conflicts`
+beside each Gerrit review. On a collision, one claude session adds a
+"Landing conflicts" report with remedies to the review's message. See
+`lreview/README.md` ("Landing conflicts").
+
 `--validate` adds a phase after each review. One claude validator
 for each change builds the tree on ltvm VMs. It writes a reproducer
 and a QA report for each `(defect)` finding (`--validate-classes
