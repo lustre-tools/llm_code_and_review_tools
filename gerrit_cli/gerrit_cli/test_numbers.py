@@ -15,8 +15,11 @@ neighbouring lines; the end of the list (the append point) is where every
    the run_test line of the test before it to the first line of the test
    after it (its comment or test_M() line), at the tip.
 
-The rule is interim: once a new subtest can live in its own .ltsh fragment
-it edits no shared region, and only the number check remains.
+A subtest can also live in its own .ltsh fragment, <suite>.d/test_N.ltsh
+(lustre/tests/README-ltsh.md).  Its test_X() lines count as used numbers,
+at the tip and in open changes, but a fragment edits no shared region of
+the script, so it takes no gap.  A new subtest that goes in a fragment
+needs only rule 1: any number the report lists works, in a taken gap too.
 
 An open change's hunks are against its own base, not the tip.  Each hunk
 is placed on the tip by the nearest test line above it (run_test X or
@@ -35,6 +38,7 @@ TESTS_DIR = "lustre/tests/"
 # Branches whose except lists a new number must avoid besides master.
 MAINTAINED_BRANCHES = ("b2_15", "b2_16", "b2_17")
 RUN_TEST_RE = re.compile(r"^\+?\s*run_test\s+(\d+[A-Za-z]*)\b")
+FRAGMENT_EXT = ".ltsh"
 DEF_RE = re.compile(r"^\s*test_(\d+[A-Za-z]*)\s*\(\s*\)")
 ALWAYS_EXCEPT_RE = re.compile(r"^\s*always_except\s+\S+\s+(.*)$")
 ALWAYS_EXCEPT_VAR_RE = re.compile(r'^\s*ALWAYS_EXCEPT\+?="([^"]*)"')
@@ -46,6 +50,26 @@ LETTERS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
 
 def norm_path(name):
     return name if "/" in name else TESTS_DIR + name
+
+
+def fragment_dir(path):
+    """lustre/tests/sanity.sh -> lustre/tests/sanity.d/"""
+    return path.rsplit(".", 1)[0] + ".d/"
+
+
+def fragment_ids(text):
+    """The subtests a .ltsh fragment defines: its test_X() lines."""
+    return {m.group(1) for m in map(DEF_RE.match, (text or "").splitlines())
+            if m}
+
+
+def fragment_diff_ids(diff):
+    """(added, removed) test_X() ids in a Gerrit diff of a fragment."""
+    added, removed = set(), set()
+    for chunk in diff.get("content", []):
+        added |= fragment_ids("\n".join(chunk.get("b", [])))
+        removed |= fragment_ids("\n".join(chunk.get("a", [])))
+    return added, removed
 
 
 def num(test_id):
@@ -197,21 +221,29 @@ def _pred_for(tests, test_id):
     return max(same, key=lambda t: t["run_line"])
 
 
-def slots(tip_text, changes, except_list=(), family=None, near=NEAR_LINES):
+def slots(tip_text, changes, except_list=(), family=None, near=NEAR_LINES,
+          tip_fragments=()):
     """Every candidate gap and whether it is usable.
 
-    changes: [{change, added, ranges}] with ranges already on the tip.
+    changes: [{change, added, ranges}] with ranges already on the tip;
+    a change's optional in_fragment lists the ids of added that it adds
+    in .ltsh fragments.  tip_fragments: the ids the tip's fragments
+    define.
     Returns {tip_max, slots: [...], append, family}.  A slot is
     {kind: inside|append|family, after, gap, numbers, taken_by, usable};
     numbers are the free ids that go into that gap.
     """
     tests = parse_tests(tip_text)
     total = len(tip_text.splitlines())
-    tip_ids = {t["id"] for t in tests}
+    tip_ids = {t["id"] for t in tests} | set(tip_fragments)
     open_ids = {t for c in changes for t in c["added"]}
     excepted = set(except_list)
     used_nums = {num(t) for t in tip_ids | open_ids}
-    tip_max = max((num(t) for t in tip_ids), default=0)
+    # The gaps are in the script: its own tests bound them.
+    tip_max = max((num(t["id"]) for t in tests), default=0)
+
+    def script_adds(c):
+        return set(c["added"]) - set(c.get("in_fragment", ()))
 
     def taken_by(gap, extra=()):
         hit = {c["change"] for c in changes if touches(gap, c["ranges"], near)}
@@ -246,7 +278,7 @@ def slots(tip_text, changes, except_list=(), family=None, near=NEAR_LINES):
         # A change that adds above the tip's highest number is at the
         # append point too, wherever its hunk sits.
         beyond = [c["change"] for c in changes
-                  if any(num(t) > tip_max for t in c["added"])]
+                  if any(num(t) > tip_max for t in script_adds(c))]
         hit = taken_by(gap, beyond)
         append = {"kind": "append", "after": pred["id"], "gap": gap,
                   "numbers": [append_id], "taken_by": hit, "usable": not hit}
@@ -256,8 +288,8 @@ def slots(tip_text, changes, except_list=(), family=None, near=NEAR_LINES):
     if family:
         members = [t for t in tests if t["id"].startswith(family)
                    and num(t["id"]) == num(family)]
-        ids = {t["id"] for t in members} | {
-            t for t in open_ids if t.startswith(family) and num(t) == num(family)}
+        ids = {t for t in tip_ids | open_ids
+               if t.startswith(family) and num(t) == num(family)}
         last = max(ids, key=id_key) if ids else family
         cand = next_suffix(last[len(str(num(last))):])
         cand = str(num(family)) + cand
@@ -269,7 +301,7 @@ def slots(tip_text, changes, except_list=(), family=None, near=NEAR_LINES):
             gap = _gap_after(tests, pred, total)
             rivals = [c["change"] for c in changes
                       if any(t.startswith(family) and num(t) == num(family)
-                             for t in c["added"])]
+                             for t in script_adds(c))]
             hit = taken_by(gap, rivals)
             fam = {"kind": "family", "after": pred["id"], "gap": gap,
                    "numbers": [cand], "taken_by": hit, "usable": not hit}
@@ -303,7 +335,9 @@ def suggest(slot_info, k):
 def find_changes(client, paths, branch, days):
     since = (datetime.now(timezone.utc) - timedelta(days=days)).strftime(
         "%Y-%m-%d %H:%M:%S")
-    pq = " OR ".join(f'path:"{p}"' for p in paths)
+    pq = " OR ".join(
+        f'path:"{p}" OR path:"^{fragment_dir(p).replace(".", "[.]")}.*"'
+        for p in paths)
     q = f'status:open project:{PROJECT} after:"{since}" ({pq})'
     if branch != "any":
         q += f" branch:{branch}"
@@ -329,6 +363,45 @@ def branch_file(client, branch, path):
         raise
 
 
+def branch_fragments(client, branch, path):
+    """{fragment path: ids} for the .ltsh fragments of a script at a
+    branch tip, listed by gitiles; {} when the branch has none."""
+    d = fragment_dir(path)
+    try:
+        listing = client.rest.get(
+            f"/plugins/gitiles/{PROJECT}/+/refs/heads/{branch}/{d}"
+            "?format=JSON")
+    except Exception as exc:  # no <suite>.d/ answers 404
+        if "404" in str(exc) or "Not Found" in str(exc):
+            return {}
+        raise
+    names = [d + e["name"] for e in listing.get("entries", [])
+             if e.get("type") == "blob" and e["name"].endswith(FRAGMENT_EXT)]
+    texts = parallel_map(lambda f: branch_file(client, branch, f), names)
+    return {f: sorted(fragment_ids(t), key=id_key)
+            for f, t in zip(names, texts)}
+
+
+def change_ids(client, change, path, files):
+    """One open change's edits to a script and its fragments:
+    (ranges on the base, base text, added, removed, in_fragment)."""
+    base_text, hunks, added, removed = "", [], set(), set()
+    if path in files:
+        base_text, hunks, added, removed = diff_hunks(
+            client.get_diff(change, path, None))
+    in_fragment = set()
+    for f in files:
+        if f.startswith(fragment_dir(path)) and f.endswith(FRAGMENT_EXT):
+            a, r = fragment_diff_ids(client.get_diff(change, f, None))
+            in_fragment |= a
+            added |= a
+            removed |= r
+    # A test moved between the script and a fragment, or a line edited,
+    # is neither added nor removed.
+    return (base_text, hunks, added - removed, removed - added,
+            in_fragment - removed)
+
+
 def gather(client, files, branch="master", days=60, family=None,
            except_branches=None, suggest_k=0):
     """The report for each file: open changes, collisions, slots."""
@@ -343,6 +416,7 @@ def gather(client, files, branch="master", days=60, family=None,
         if tip is None:
             raise FileNotFoundError(f"{path} is not on {base_branch}")
         tip_anchors = anchors(tip)
+        fragments = branch_fragments(client, base_branch, path)
         suite = path.rsplit("/", 1)[-1].rsplit(".", 1)[0]
         ex_path = f"{TESTS_DIR}except/{suite}.ex"
         excepted = set()
@@ -350,13 +424,18 @@ def gather(client, files, branch="master", days=60, family=None,
             script = tip if b == base_branch else branch_file(client, b, path)
             excepted |= except_ids(script, [branch_file(client, b, ex_path)])
 
-        touching = [c for c in changes if path in c.get("revisions", {}).get(
-            c.get("current_revision"), {}).get("files", {})]
-        diffs = parallel_map(
-            lambda c: client.get_diff(c["_number"], path, None), touching)
+        def files(c):
+            return [f for f in c.get("revisions", {}).get(
+                c.get("current_revision"), {}).get("files", {})
+                if f == path or f.startswith(fragment_dir(path))]
+
+        touching = [c for c in changes if files(c)]
+        edits = parallel_map(
+            lambda c: change_ids(client, c["_number"], path, files(c)),
+            touching)
         per_change = []
-        for c, diff in zip(touching, diffs):
-            base_text, hunks, added, removed = diff_hunks(diff)
+        for c, (base_text, hunks, added, removed, in_fragment) in zip(
+                touching, edits):
             ranges = map_hunks(base_text, hunks, tip_anchors)
             per_change.append({
                 "change": c["_number"], "subject": c.get("subject", ""),
@@ -366,15 +445,21 @@ def gather(client, files, branch="master", days=60, family=None,
                 "updated": c.get("updated", "")[:10],
                 "added": sorted(added, key=id_key),
                 "removed": sorted(removed, key=id_key),
+                "in_fragment": sorted(in_fragment, key=id_key),
                 "ranges": [list(r) for r in ranges],
             })
-        result[path] = report(tip, per_change, excepted, family, suggest_k)
+        result[path] = report(tip, per_change, excepted, family, suggest_k,
+                              fragments)
     return result
 
 
-def report(tip, per_change, excepted, family=None, suggest_k=0):
-    """One file's report from its tip text and its open changes."""
-    tip_ids = {t["id"] for t in parse_tests(tip)}
+def report(tip, per_change, excepted, family=None, suggest_k=0,
+           fragments=None):
+    """One file's report from its tip text, its tip fragments
+    ({path: ids}) and its open changes."""
+    fragments = fragments or {}
+    frag_ids = {t for ids in fragments.values() for t in ids}
+    tip_ids = {t["id"] for t in parse_tests(tip)} | frag_ids
     owners = {}
     for pc in per_change:
         for t in pc["added"]:
@@ -393,9 +478,11 @@ def report(tip, per_change, excepted, family=None, suggest_k=0):
             if any(touches((x0, x1), [(y0, y1)])
                    for x0, x1 in a["ranges"] for y0, y1 in b["ranges"]):
                 near.append([a["change"], b["change"]])
-    info = slots(tip, per_change, excepted, family)
+    info = slots(tip, per_change, excepted, family,
+                 tip_fragments=frag_ids)
     out = {
-        "tip_max": info["tip_max"], "changes": per_change,
+        "tip_max": info["tip_max"], "fragments": fragments,
+        "changes": per_change,
         "collisions": collisions, "shared_numbers": shared_num,
         "near_conflicts": near, "slots": info["slots"],
         "append": info["append"], "family": info["family"],
@@ -412,9 +499,16 @@ def format_text(result, branch="master", days=60):
     for path, r in result.items():
         lines.append(f"== {path} (branch {branch}, {len(r['changes'])} open "
                      f"change(s), last {days} days)")
-        lines.append(f"   highest test number at tip: {r['tip_max']}")
+        lines.append(f"   highest test number in the script at tip: "
+                     f"{r['tip_max']}")
+        frag = sorted({t for ids in r.get("fragments", {}).values()
+                       for t in ids}, key=id_key)
+        if frag:
+            lines.append(f"   in .ltsh fragments at tip: {', '.join(frag)}")
         for pc in r["changes"]:
-            adds = ", ".join(pc["added"]) or "no new tests"
+            in_frag = set(pc.get("in_fragment", ()))
+            adds = ", ".join(t + (" (.ltsh)" if t in in_frag else "")
+                             for t in pc["added"]) or "no new tests"
             rem = (f"  removes: {', '.join(pc['removed'])}"
                    if pc["removed"] else "")
             lines.append(f"   {pc['change']} [{pc['branch']}] {pc['updated']} "
@@ -452,6 +546,8 @@ def format_text(result, branch="master", days=60):
                 for s in r["suggest"]))
         elif r["slots"]:
             lines.append("   (--suggest K lists usable numbers)")
+        lines.append("   A new .ltsh fragment takes no gap: any free number "
+                     "above works, TAKEN ones too.")
         lines.append(f"   Check retired numbers: {r['retired_check']}")
     return "\n".join(lines)
 

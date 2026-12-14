@@ -177,7 +177,8 @@ owner sets this variable; agents must not set, unset, or override it.
 - **Lustre subtest numbers:** `gerrit test-numbers <file> --suggest 3`
   (`--family 56x` for the next suffix, `--json`): gaps in the tip file
   that no open change on the branch touches, each taken one naming the
-  change, and whether the append point is contested.
+  change, and whether the append point is contested. `.ltsh` fragments
+  count as used numbers; a new fragment needs only a free number.
 
 **Configuration:** environment variables, or a `.env` file.
 Variables already set in the environment always win. Only one file
