@@ -119,7 +119,10 @@ for exactly the collisions you would act on, landing conflicts with
   `adjacent` or `context`: one `edit-edit` makes the pair non-trivial;
 - the fix only moves lines the change adds, or renumbers a value it adds
   (a fail_loc value, a test number: the define, its tests and the commit
-  message) into a gap no open change uses. `git diff` shows your edit
+  message) into a gap no open change uses. A new Lustre subtest that
+  the change adds to a suite script moves to a `.ltsh` fragment (see
+  below): that move counts as moving the change's own lines, and the
+  size rule below does not apply to it. `git diff` shows your edit
   alone; judge the fix on `git diff HEAD~`, the change's own diff with
   the edit (in `git diff`, moving the change's block below an unchanged
   line looks like moving that line);
@@ -136,14 +139,26 @@ does this: it names gaps no open change touches. It also counts the
 `.ltsh` fragments; a subtest in a new fragment needs only a free number.
 Old changes (see "Old changes" in SKILL.md) do not hold a value.
 
+A new Lustre subtest that collides in a suite script goes to its own
+fragment, `lustre/tests/<suite>.d/test_<free number>.ltsh`, instead of
+a new number in the script. Every new subtest uses this format. A new
+number at the same append point collides again with the next change
+that adds a subtest there; a fragment leaves the suite script
+unchanged. Follow `lustre/tests/README-ltsh.md`: a YAML header, no
+`run_test` line, no `#!` or SPDX line. Set the header's `start:`
+state to what the subtest needs (sanity-lnet subtests that load and
+unload LNet need `start: stopped`). Run the subtest from the fragment
+on a test VM. A renumber in the script stays the fix for a duplicate
+value, or for a subtest that is already on the branch.
+
 ```bash
 gc search --all 'status:open project:<project> branch:<branch> file:<path>'
 gc review <cn>          # each one's diff; or fetch its refs/changes ref
 ```
 
 Tell the user in a line or two what moved and what it no longer collides
-with, and that a renumbered value named in the commit message needs the
-same edit on amend. If verification fails, undo the edit and report.
+with, and that a renumbered value or a test moved to a fragment, if
+the commit message names it, needs the same edit on amend. If verification fails, undo the edit and report.
 
 ## Everything else: report first, edit on the user's choice
 
