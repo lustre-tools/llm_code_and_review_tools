@@ -36,9 +36,19 @@ remedy, from this list:
   touch the other change's lines. Only for `insert-insert`, `adjacent`
   or `context` hunks of lines this change adds, when behavior stays
   the same.
-- **New test number or value**: for a duplicate test, fail_loc or
-  connect flag, or a test inserted at a shared append point. Give free
-  numbers from `gerrit test-numbers <test file> --suggest 3`.
+- **Move a new subtest to a fragment**: when the colliding lines add a
+  new Lustre subtest to a suite script under `lustre/tests/`, recommend
+  that the subtest moves to its own fragment,
+  `lustre/tests/<suite>.d/test_<number>.ltsh`, with a free number. The
+  suite script then does not change, so the append-point conflict is
+  gone. Point to `lustre/tests/README-ltsh.md` for the file format: a
+  YAML header, no `run_test` line, no `#!` or SPDX line. This is the
+  default remedy for every new subtest, in every suite.
+- **New test number or value**: for a duplicate fail_loc or connect
+  flag value, or a duplicate number of a subtest that already exists on
+  the branch. Give free numbers from
+  `gerrit test-numbers <test file> --suggest 3`. That command also
+  counts the numbers that fragments use.
 - **Stack the changes**: rebase one change on the other, with the order
   and the reason. Say which votes the rebase drops. Do not suggest a
   rebase that `base.rebase` says would move ready or queued parents.
