@@ -820,8 +820,11 @@ them, so a change on an older base still lands in the right gap. A letter
 suffix (--family 56x) goes at the end of its family and is contested when
 an open change adds to that family. --suggest K lists usable numbers, one
 per gap, gaps inside the range before the append point, and says when the
-append point is contested. Interim: once new subtests can live in .ltsh
-fragments, only the number check matters. Retired numbers are not checked:
+append point is contested. The .ltsh fragments in <suite>.d/, at the tip
+and in open changes, count as used numbers but take no gap. A new subtest
+that goes in a fragment needs only check 1: any free number works, in a
+taken gap too. A test moved between the script and a fragment is not an
+add. Retired numbers are not checked:
 git log -S'run_test N ' <branch> -- <file>.
 """,
         "examples": [

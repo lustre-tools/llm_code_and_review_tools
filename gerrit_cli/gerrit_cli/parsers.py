@@ -1234,8 +1234,9 @@ def add_test_numbers_parser(subparsers):
                     "is usable only when no tip test, open change or except "
                     "list uses it, and no open change has a hunk in or within "
                     "3 lines of its gap (run_test of the test before it to the "
-                    "first line of the test after it). Interim, until new "
-                    "subtests can live in .ltsh fragments.",
+                    "first line of the test after it). Subtests in .ltsh "
+                    "fragments (<suite>.d/) count as used but take no gap: "
+                    "a new fragment can use any free number.",
     )
     parser.add_argument(
         "files", nargs="+", metavar="FILE",

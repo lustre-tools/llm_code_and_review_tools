@@ -38,12 +38,30 @@ DIFFS = {
 }
 
 
+FRAG_DIR = "lustre/tests/sanity.d/"
+
+
 class FakeClient:
-    def __init__(self, diffs=DIFFS, files=None, ex=None):
-        self.diffs = diffs
+    """diffs: {change: diff of PATH, or {path: diff}}.  fragments: the
+    tip's .ltsh files on master, {name: text}."""
+
+    def __init__(self, diffs=DIFFS, files=None, ex=None, fragments=None):
+        self.diffs = {n: d if "content" not in d else {PATH: d}
+                      for n, d in diffs.items()}
         self.files = files or {"master": FIXTURE}
         self.ex = ex or {}
+        self.fragments = fragments or {}
         self.queries = []
+        self.rest = self
+
+    def get(self, endpoint):
+        """The gitiles listing of master's sanity.d/."""
+        assert endpoint.startswith("/plugins/gitiles/fs/lustre-release/+/")
+        if "/refs/heads/master/" + FRAG_DIR not in endpoint or not self.fragments:
+            raise RuntimeError("404 Client Error: Not Found")
+        return {"entries": [{"type": "blob", "name": n}
+                            for n in self.fragments]
+                + [{"type": "blob", "name": "README"}]}
 
     def search_changes(self, query, limit=25, start=0, options=None):
         self.queries.append((query, start))
@@ -52,12 +70,16 @@ class FakeClient:
         return [{"_number": n, "subject": f"change {n}", "branch": "master",
                  "owner": {"name": "someone"}, "updated": "2026-11-20 00:00",
                  "current_revision": "r",
-                 "revisions": {"r": {"files": {PATH: {}}}}}
-                for n in self.diffs]
+                 "revisions": {"r": {"files": dict.fromkeys(d, {})}}}
+                for n, d in self.diffs.items()]
 
     def get_text(self, endpoint):
         branch = endpoint.split("/branches/")[1].split("/")[0]
-        if "except" in endpoint:
+        name = endpoint.rsplit("%2F", 1)[-1].split("/")[0]
+        if "sanity.d" in endpoint:
+            if branch == "master" and name in self.fragments:
+                return self.fragments[name]
+        elif "except" in endpoint:
             if branch in self.ex:
                 return self.ex[branch]
         elif branch in self.files:
@@ -65,14 +87,22 @@ class FakeClient:
         raise RuntimeError("404 Client Error: Not Found")
 
     def get_diff(self, change, path, base):
-        return self.diffs[change]
+        return self.diffs[change][path]
 
 
-def run(**kw):
+def run(client=None, **kw):
     kw.setdefault("suggest_k", 3)
-    return tn.gather(FakeClient(**{k: kw.pop(k) for k in ("diffs", "ex")
-                                   if k in kw}),
-                     ["sanity.sh"], **kw)[PATH]
+    client = client or FakeClient(**{k: kw.pop(k) for k in
+                                     ("diffs", "ex", "fragments") if k in kw})
+    return tn.gather(client, ["sanity.sh"], **kw)[PATH]
+
+
+def _new_fragment(*ids):
+    """A Gerrit diff adding a .ltsh file with these subtests."""
+    lines = ["# ---", "# summary: new", "# ..."]
+    for tid in ids:
+        lines += [f"test_{tid}() {{", "\ttrue", "}"]
+    return {"content": [{"b": lines}]}
 
 
 def test_parse_tests_starts_at_the_comment():
@@ -213,3 +243,63 @@ def test_append_ignores_far_numbers():
     info = tn.slots(tip, [far])
     assert info["append"]["numbers"] == ["14"]
     assert info["append"]["taken_by"] == [1009]
+
+
+def test_tip_fragment_numbers_are_used():
+    r = run(fragments={"test_11.ltsh": "test_11() {\n\ttrue\n}\n"})
+    assert r["fragments"] == {FRAG_DIR + "test_11.ltsh": ["11"]}
+    assert all("11" not in s["numbers"] for s in r["slots"])
+    assert r["suggest"] == []
+
+
+def test_open_change_fragment_numbers_are_used_but_take_no_gap():
+    # 1005 adds 11 and 14 in a fragment: both numbers are used, but it
+    # edits no gap, so the append point (now 15) stays usable.
+    diffs = {1001: DIFFS[1001],
+             1005: {FRAG_DIR + "test_11.ltsh": _new_fragment("11", "14")}}
+    r = run(diffs=diffs)
+    c = next(c for c in r["changes"] if c["change"] == 1005)
+    assert c["added"] == ["11", "14"] and c["in_fragment"] == ["11", "14"]
+    assert c["ranges"] == []
+    assert all("11" not in s["numbers"] for s in r["slots"])
+    assert r["append"]["numbers"] == ["15"] and r["append"]["usable"]
+
+
+def test_fragment_number_collides_with_a_script_change():
+    diffs = dict(DIFFS)
+    diffs[1006] = {FRAG_DIR + "test_3.ltsh": _new_fragment("3")}
+    assert run(diffs=diffs)["collisions"] == {"3": [1001, 1006]}
+
+
+def test_move_to_a_fragment_is_not_an_add():
+    lines = FIXTURE.splitlines()
+    first = next(i for i, l in enumerate(lines) if l.startswith("test_10()"))
+    last = next(i for i, l in enumerate(lines) if l.startswith("run_test 10"))
+    move = {PATH: {"content": [{"ab": lines[:first]},
+                               {"a": lines[first:last + 1]},
+                               {"ab": lines[last + 1:]}]},
+            FRAG_DIR + "test_10.ltsh": _new_fragment("10")}
+    r = run(diffs={1007: move})
+    c = r["changes"][0]
+    assert c["added"] == [] and c["removed"] == []
+    assert r["collisions"] == {}
+
+
+def test_query_covers_the_fragment_directory():
+    client = FakeClient()
+    run(client)
+    assert 'path:"^lustre/tests/sanity[.]d/.*"' in client.queries[0][0]
+
+
+def test_cli_human_marks_fragments(monkeypatch, capsys):
+    from gerrit_cli import cli
+    diffs = {1005: {FRAG_DIR + "test_11.ltsh": _new_fragment("11")}}
+    monkeypatch.setattr(cli, "GerritCommentsClient", lambda: FakeClient(
+        diffs=diffs, fragments={"test_3.ltsh": "test_3() { true; }\n"}))
+    monkeypatch.setattr("sys.argv", ["gerrit", "test-numbers", "sanity.sh",
+                                     "--human"])
+    with pytest.raises(SystemExit):
+        cli.main()
+    out = capsys.readouterr().out
+    assert "in .ltsh fragments at tip: 3" in out
+    assert "someone: 11 (.ltsh)" in out

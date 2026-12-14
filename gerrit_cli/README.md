@@ -960,6 +960,9 @@ A number is usable when no open change (on `--branch`, updated within
 `--days`, default 60) or the tip uses it and no open change has a hunk
 within 3 lines of its gap; the append point counts as one shared gap.
 Numbers in except lists on master and the maintained branches are skipped.
+Subtests in `.ltsh` fragments (`<suite>.d/`, at the tip and in open
+changes) count as used numbers but take no gap: a new fragment can use any
+free number, also one in a taken gap.
 
 #### Finding reviewer candidates
 
