@@ -119,46 +119,6 @@ class TestLensPrompt:
         spec = json.loads(agents_json(None, None))[LENS_AGENT]
         assert "model" not in spec and "effort" not in spec
 
-    def test_agy_task_text_uses_invoke_subagent_and_waits(self, tmp_path):
-        text = task_text(tmp_path / "p", agent="agy")
-        assert text.startswith("### TASK 1D")
-        assert "invoke_subagent" in text
-        assert f'TypeName: "{LENS_AGENT}"' in text
-        assert 'Workspace: "inherit"' in text
-        assert "end your turn with no further tool calls" in text
-        assert "subagent_type" not in text
-        for lens in LENSES:
-            assert f"`{lens}`" in text
-
-    def test_agy_lens_agent_markdown_and_write(self, tmp_path):
-        from lreview.lenses import (
-            AGY_LENS_AGENT_REL, AGY_LENS_TOOLS, INLINE_DIFF_MAX,
-            agy_lens_agent_markdown, write_agy_lens_agent,
-        )
-        md = agy_lens_agent_markdown(None, diff="diff --git a/x b/x")
-        assert md.startswith("---\nname: lens\n")
-        assert "subagent: true\n" in md
-        assert "mainAgent: false\n" in md
-        assert "model: inherit\n" in md
-        for tool in AGY_LENS_TOOLS:
-            assert f"  - {tool}\n" in md
-        assert "## Lenses" in md
-        assert md.endswith("diff --git a/x b/x\n```\n")
-        assert "it is at the end of these instructions" in md
-
-        big = agy_lens_agent_markdown("flash",
-                                      diff="x" * (INLINE_DIFF_MAX + 1))
-        assert "model: flash\n" in big
-        assert "## The commit under review" not in big
-        assert "1. `git show HEAD` and read" in big
-
-        with pytest.raises(ValueError, match="inherit, flash_lite, flash, pro"):
-            agy_lens_agent_markdown("gemini-4-neon")
-
-        written = write_agy_lens_agent(tmp_path, "pro", diff="diff --git a/a b/a")
-        assert written == tmp_path / AGY_LENS_AGENT_REL
-        assert "model: pro\n" in written.read_text()
-
 
 class TestReviewCommand:
 
@@ -214,22 +174,24 @@ class TestReviewCommand:
         from lreview.runner import lens_args, lens_env
         config = _config(tmp_path, agent="agy", model="gemini-4-neon",
                          lean=True, preload=True, lenses=True,
-                         lens_model="flash")
+                         lens_model="gemini-4-carbon", lens_effort="medium")
         assert lens_args(config) == {}
         assert lens_env(config) == {}
-        assert lens_label(config) == "flash"
-        assert lens_label(_config(tmp_path, agent="agy", lenses=True)) == "inherit"
+        assert lens_label(config) == "gemini-4-carbon/medium"
+        assert lens_label(_config(tmp_path, agent="agy", model="gemini-4-neon",
+                                  lenses=True, lens_effort="medium")) == (
+            "gemini-4-neon/medium")
         cmd = build_agent_cmd(config)
         assert "--agents" not in cmd
         text = preload_file(config).read_text()
         assert "### TASK 1D" in text
-        assert "invoke_subagent" in text
+        assert "(lreview runs them while you wait)" in text
+        assert "invoke_subagent" not in text
         assert "subagent_type" not in text
-        # Non-preload prompt also uses agy's TASK 1D
         no_pre = review_prompt(_config(tmp_path, agent="agy", preload=False,
                                        lenses=True))
-        assert "invoke_subagent" in no_pre
-        assert "subagent_type" not in no_pre
+        assert "(lreview runs them while you wait)" in no_pre
+        assert "invoke_subagent" not in no_pre
 
 
 class TestValidation:
@@ -256,15 +218,12 @@ class TestValidation:
             _config(tmp_path, lenses=True, lens_effort="ultra")
 
     def test_agy_lens_validation(self, tmp_path):
-        # Valid tiers pass
-        for tier in (None, "inherit", "flash_lite", "flash", "pro"):
-            _config(tmp_path, agent="agy", lenses=True, lens_model=tier)
-        with pytest.raises(ValueError,
-                           match="--lens-effort does not apply to agy"):
-            _config(tmp_path, agent="agy", lenses=True, lens_effort="medium")
-        with pytest.raises(ValueError, match="--lens-model for agy"):
-            _config(tmp_path, agent="agy", lenses=True,
-                    lens_model="gemini-4-neon")
+        _config(tmp_path, agent="agy", lenses=True,
+                lens_model="gemini-4-carbon", lens_effort="low")
+        _config(tmp_path, agent="agy", lenses=True,
+                lens_model="gemini-4-neon", lens_effort="medium")
+        with pytest.raises(ValueError, match="ultra"):
+            _config(tmp_path, agent="agy", lenses=True, lens_effort="ultra")
 
 
 class TestInPlaceArtifacts:
@@ -302,13 +261,8 @@ class TestCli:
         assert check_lenses(self._args("--lenses"))
         assert check_lenses(self._args("--lenses", "--agent", "agy"))
         assert check_lenses(self._args("--lenses", "--agent", "agy",
-                                       "--lens-model", "flash"))
-        assert not check_lenses(self._args("--lenses", "--agent", "agy",
-                                           "--lens-effort", "medium"))
-        assert "does not apply to agy" in capsys.readouterr().out
-        assert not check_lenses(self._args("--lenses", "--agent", "agy",
-                                           "--lens-model", "gemini-4-neon"))
-        assert "inherit, flash_lite, flash, pro" in capsys.readouterr().out
+                                       "--lens-model", "gemini-4-carbon",
+                                       "--lens-effort", "low"))
 
     def test_not_for_github_reviews(self, capsys):
         from lreview.cli import build_parser, check_lenses
@@ -338,13 +292,17 @@ class TestCli:
                                        "--lens-model", "x"))
         assert check_lenses(self._args("--lens-effort", "high"))
 
-    def test_lens_effort_defaults_to_medium_for_claude_and_codex(self):
+    def test_lens_effort_defaults_to_medium_for_claude_codex_and_agy(self):
         from lreview.cli import lens_effort
         assert lens_effort(self._args()) == "medium"
         assert lens_effort(self._args("--agent", "codex")) == "medium"
+        assert lens_effort(self._args("--agent", "agy")) == "medium"
         assert lens_effort(self._args("--lenses", "--lens-effort",
                                       "high")) == "high"
-        assert lens_effort(self._args("--lenses", "--agent", "agy")) is None
+        assert lens_effort(self._args("--lenses", "--agent", "agy",
+                                      "--lens-effort", "low")) == "low"
+        assert lens_effort(self._args("--agent", "agy",
+                                      "--model", "gemini-4-hydrogen-high")) is None
         assert lens_effort(self._args("--agent", "cursor")) is None
         assert lens_effort(self._args("--no-lenses")) is None
 
@@ -354,6 +312,8 @@ class TestCli:
         assert lens_label_args(self._args(
             "--agent", "codex", "--model", "gpt-5.5")) == (
                 "gpt-5.5, medium, run by lreview")
+        assert lens_label_args(self._args("--agent", "agy")) == (
+                "gemini-4-neon, medium, run by lreview")
         assert "default effort, run by lreview" in lens_label_args(
             self._args("--agent", "cursor"))
 
@@ -370,7 +330,7 @@ class TestExternalLenses:
         assert "./review-context/LENS-*.json" in text
         assert "LENS DISPOSITIONS" in text
 
-    @pytest.mark.parametrize("agent", ["codex", "cursor"])
+    @pytest.mark.parametrize("agent", ["codex", "cursor", "agy"])
     def test_task_stops_the_reviewer_for_the_lenses(self, tmp_path, agent):
         from lreview.lenses import WAIT_LINE
         text = review_prompt(_config(tmp_path, agent=agent, lenses=True))
@@ -419,8 +379,8 @@ class TestExternalLenses:
     def test_external_only_for_agents_without_subagents(self, tmp_path):
         from lreview.runner import external_lenses
         assert not external_lenses(_config(tmp_path, lenses=True))
-        assert not external_lenses(_config(tmp_path, agent="agy",
-                                           lenses=True))
+        assert external_lenses(_config(tmp_path, agent="agy",
+                                       lenses=True))
         assert external_lenses(_config(tmp_path, agent="codex",
                                        lenses=True))
         assert not external_lenses(_config(tmp_path, agent="codex"))
@@ -475,17 +435,8 @@ class TestDefault:
         assert check_lenses(args)
         return args
 
-    def test_agy_lens_review_defaults(self):
-        args = self._args("run", "1", "--agent", "agy")
-        assert (args.effort, args.lens_model) == ("medium", "flash")
-        args = self._args("run", "1", "--agent", "agy", "--effort", "high",
-                          "--lens-model", "inherit")
-        assert (args.effort, args.lens_model) == ("high", "inherit")
-        args = self._args("run", "1", "--agent", "agy", "--no-lenses")
-        assert (args.effort, args.lens_model) == (None, None)
-
-    def test_other_agents_keep_their_effort(self):
-        for agent in ("claude", "codex"):
+    def test_agents_keep_their_effort_and_lens_model(self):
+        for agent in ("claude", "codex", "agy"):
             args = self._args("run", "1", "--agent", agent)
             assert args.effort is None and args.lens_model is None
 

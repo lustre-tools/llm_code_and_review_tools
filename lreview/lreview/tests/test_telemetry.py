@@ -512,6 +512,45 @@ class TestParseReview:
         assert s["main_calls"] == 4     # the reviewer's 3 commands, + 1
         assert s["tool_calls"] == 8
 
+    def test_agy_review_with_lenses(self, tmp_path):
+        from lreview.telemetry import parse_review
+
+        def agy(path, seconds, input_tok, cache_tok, out_tok, think_tok):
+            events = [
+                {"event": "init", "conversation_id": "c-1",
+                 "init": {"model": "gemini-4-neon"}},
+                {"event": "result", "result": {
+                    "conversation_id": "c-1", "status": "SUCCESS",
+                    "duration_seconds": seconds, "num_turns": 2,
+                    "usage": {"input_tokens": input_tok,
+                              "cache_read_tokens": cache_tok,
+                              "output_tokens": out_tok,
+                              "thinking_tokens": think_tok,
+                              "total_tokens": input_tok + cache_tok + out_tok}}},
+            ]
+            path.write_text("\n".join(json.dumps(e) for e in events) + "\n")
+
+        log = tmp_path / "kreview-3_ps1-x.1.log"
+        # Resumed agy log carries cumulative conversation usage (including
+        # before-lenses) and cumulative wall duration (covering before-lenses
+        # and the lens pause); parse_review must not double-count before-lenses.
+        agy(log, 250.0, 3000, 5000, 400, 150)
+        agy(log.with_suffix(".before-lenses.jsonl"), 40.0, 1000, 1000, 100, 50)
+        agy(log.with_suffix(".lens-data.jsonl"), 90.0, 500, 1500, 80, 20)
+        agy(log.with_suffix(".lens-build.jsonl"), 30.0, 400, 600, 50, 10)
+        # NDJSON prompt file beside the lens log must not be counted as a lens log.
+        log.with_suffix(".lens-data.prompt.ndjson").write_text('{"event":"user"}\n')
+        s = parse_review(log).summary()
+        assert s["tokens"]["new_input"] == 3900
+        assert s["tokens"]["cache_read"] == 7100
+        assert s["tokens"]["output"] == 530
+        assert s["tokens"]["thinking"] == 180
+        assert s["wall_s"] == 250.0
+        assert s["lens_runs"] == 2 and s["subagents"] == 2
+        assert s["part_logs"] == ["kreview-3_ps1-x.1.before-lenses.jsonl",
+                                  "kreview-3_ps1-x.1.lens-build.jsonl",
+                                  "kreview-3_ps1-x.1.lens-data.jsonl"]
+
     def test_review_without_lenses_is_its_log(self, review_log):
         from lreview.telemetry import parse_review
         assert parse_review(review_log).summary() == \

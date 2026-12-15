@@ -32,7 +32,7 @@ from .defaults import (
     AGY_DEFAULT_MODEL, CLAUDE_DEFAULT_MODEL, CODEX_DEFAULT_MODEL,
     CURSOR_DEFAULT_MODEL, DEFAULT_AGENT, DEFAULT_BACKPORT, DEFAULT_BENCH_JOBS,
     DEFAULT_JOBS, DEFAULT_LEAN, DEFAULT_MODE, DEFAULT_PREFIX, DEFAULT_PRELOAD,
-    AGY_LENS_EFFORT, AGY_LENS_MODEL, NO_DEFAULT_LENS_AGENTS,
+    NO_DEFAULT_LENS_AGENTS,
     DEFAULT_RESULTS_DIRNAME, DEFAULT_STALL_RETRY, DEFAULT_STALL_TIMEOUT,
     DEFAULT_TIMEOUT, DEFAULT_WORKTREES_DIRNAME)
 from .disposition import DEFAULT_TIMEOUT as DISPOSITION_TIMEOUT
@@ -79,26 +79,23 @@ def _add_lens_options(parser) -> None:
         help="Lens review (full mode): five lenses (concurrency, "
              "lifecycle, data, semantics, build) each dig into one "
              "class of bug and write what they suspect, and the "
-             "reviewer verifies every candidate. claude and agy start "
-             "them as subagents after categorising the change. For "
-             "codex and cursor the reviewer stops after categorising, "
-             "lreview runs the lenses as five runs of the same agent, "
-             "then resumes it; for auggie, gemini and opencode lreview "
-             "runs them before the reviewer starts. Cost on claude: "
-             "about 2x an ordinary review (lenses at medium); on "
-             "cursor 3.5x to 5x; see "
-             "lreview/docs/lens-review-evaluation.md. Default: "
+             "reviewer verifies every candidate. claude starts them as "
+             "subagents after categorising the change. For codex, cursor "
+             "and agy the reviewer stops after categorising, lreview "
+             "runs the lenses as five runs of the same agent, then "
+             "resumes it; for auggie, gemini and opencode lreview runs "
+             "them before the reviewer starts. Cost on claude: about 2x "
+             "an ordinary review (lenses at medium); on cursor 3.5x to "
+             "5x; see lreview/docs/lens-review-evaluation.md. Default: "
              "$LREVIEW_LENSES, else on in full mode (not --github) for "
              "every agent but cursor; --no-lenses turns it off")
     parser.add_argument(
         "--lens-model", default=None,
-        help="Model for the lenses (default the review's; agy: "
-             "inherit, flash_lite, flash, or pro; default flash)")
+        help="Model for the lenses (default the review's)")
     parser.add_argument(
         "--lens-effort", choices=list(EFFORT_LEVELS), default=None,
-        help="Effort for the lenses (default: medium on claude and "
-             "codex, the agent's own elsewhere; agy lenses take the "
-             "review's)")
+        help="Effort for the lenses (default: medium on claude, codex "
+             "and agy, the agent's own elsewhere)")
 
 
 def _env_flag(name: str, default: Optional[bool]) -> Optional[bool]:
@@ -187,31 +184,31 @@ def check_lenses(args) -> bool:
     if (args.lens_model or args.lens_effort) and not args.lenses:
         print("error: --lens-model and --lens-effort go with --lenses")
         return False
-    if args.lenses and args.agent == "agy":
-        args.effort = args.effort or AGY_LENS_EFFORT
-        args.lens_model = args.lens_model or AGY_LENS_MODEL
     return True
 
 
 # The agents whose lenses run at DEFAULT_LENS_EFFORT unless
-# --lens-effort; agy's take the review's effort, and the rest have no
-# effort lreview sets.
-LENS_EFFORT_AGENTS = ("claude", "codex")
+# --lens-effort; the rest have no effort lreview sets.
+LENS_EFFORT_AGENTS = ("claude", "codex", "agy")
 
 
 def lens_effort(args):
     from .lenses import DEFAULT_LENS_EFFORT
     if args.lens_effort:
         return args.lens_effort
-    return (DEFAULT_LENS_EFFORT
-            if lenses_on(args) and args.agent in LENS_EFFORT_AGENTS
-            else None)
+    if not (lenses_on(args) and args.agent in LENS_EFFORT_AGENTS):
+        return None
+    if args.agent == "agy":
+        model = args.lens_model or resolve_model(args.agent, args.model) or ""
+        if any(model.endswith(f"-{lvl}")
+               for lvl in ("none", "minimal", "low", "medium", "high",
+                           "xhigh", "max")):
+            return None
+    return DEFAULT_LENS_EFFORT
 
 
 def lens_label_args(args) -> str:
     """The lenses' model and effort, for the run's summary."""
-    if args.agent == "agy":
-        return args.lens_model or "inherit"
     model = args.lens_model or resolve_model(args.agent, args.model)
     return (f"{model or 'default'}, {lens_effort(args) or 'default effort'}"
             + ("" if args.agent == "claude" else ", run by lreview"))

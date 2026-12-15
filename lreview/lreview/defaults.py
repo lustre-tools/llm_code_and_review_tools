@@ -28,11 +28,6 @@ DEFAULT_BACKPORT = True
 # bugs than a second ordinary run, at 3.5x to 5x the cost.
 NO_DEFAULT_LENS_AGENTS = ("cursor",)
 
-# agy lens reviews unless --effort or --lens-model: neon at high with
-# lenses on the review's model took 28 minutes on a 16-line commit.
-AGY_LENS_EFFORT = "medium"
-AGY_LENS_MODEL = "flash"
-
 # Placeholder <model> is replaced with the model that ran the review.
 DEFAULT_PREFIX = "[AI review - <model>]"
 
