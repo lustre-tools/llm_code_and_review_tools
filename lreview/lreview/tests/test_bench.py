@@ -9,7 +9,6 @@ import pytest
 
 from lreview import bench
 from lreview.runner import BatchConfig
-from lreview.validate import MARKERS
 
 
 def _git(repo, *args):
@@ -249,7 +248,8 @@ def test_bundled_cases_are_well_formed():
         assert bool(case.get("bugs")) == (case["kind"] == "bug")
         for bug in case.get("bugs") or []:
             assert bug["summary"] and bug["match"]
-            assert bug["class"] in MARKERS
+            assert bug["class"] in bench.ISSUE_CLASSES
+            assert isinstance(bug.get("preexisting", False), bool)
             for patterns in bug["match"]:
                 for pattern in patterns:
                     __import__("re").compile(pattern)
@@ -486,3 +486,150 @@ def test_compare_command(tmp_path, capsys):
                   "--bench-dir", str(tmp_path)])
     assert cmd_bench(args) == 1
     assert "both sides" in capsys.readouterr().out
+
+
+def _issues_case(*classes):
+    """A case with one issue of each class, b1..bN."""
+    case = _case("0" * 40)
+    case["bugs"] = [{"id": f"b{i}", "summary": f"issue {i}", "match": [],
+                     "class": kind} for i, kind in enumerate(classes, 1)]
+    return case
+
+
+def test_parse_assignment():
+    case = _issues_case("defect", "minor")
+    reply = 'first {"assign": {"0": "b2"}} then {"assign": {"0": "b1", "1": null}}'
+    assert bench.parse_assignment(reply, case, 2) == ["b1", None]
+    # An unknown issue or a missing finding is a failed call, not unknown.
+    assert bench.parse_assignment('{"assign": {"0": "b9", "1": null}}',
+                                  case, 2) is None
+    assert bench.parse_assignment('{"assign": {"0": "b1"}}', case, 2) is None
+    assert bench.parse_assignment("no json", case, 2) is None
+
+
+def test_the_judge_sees_no_marker():
+    assert bench._unmarked("[a.c:1] (defect) a is wrong") == "[a.c:1] a is wrong"
+    assert bench._unmarked("[a.c:1] **[AI review - opus]**\n\n(minor) x") \
+        == "[a.c:1] x"
+
+
+def test_assignment_metrics(tmp_path, monkeypatch):
+    label = tmp_path / "arm"
+    _rep(label, 1, "c1", ["(defect) one", "(defect) two", "(minor) three",
+                          "(defect) four", "(style) five"])
+    case = _issues_case("defect", "minor", "not-real")
+    answers = ["b1", "b2", "b1", "b3", None]
+    calls = []
+
+    def fake(case_, findings, model=bench.JUDGE_MODEL):
+        calls.append(findings)
+        return list(answers)
+    monkeypatch.setattr(bench, "llm_assign", fake)
+    scored = bench.score(label, [case], assign=True)
+    # The overall message is no finding: the judge gets five.
+    assert len(calls[0]) == 5
+    s = bench.summarize(scored, judge=True)
+    assert (s["bugs_found"], s["bug_chances"]) == (1, 1)
+    assert (s["defects_tagged"], s["defects_found"]) == (1, 1)
+    # A minor issue marked (defect) is over-marked; a not-real one is a
+    # false alarm, not counted in over.
+    assert (s["others_overmarked"], s["others_found"]) == (1, 1)
+    assert s["unknown"] == 1 and s["false_alarms"] == 1
+    # (defect) findings: on b1 (defect), b2 (minor), b3 (not-real).
+    assert s["precision"] == [1, 3]
+    assert s["matrix"]["defect"] == {"defect": 1, "minor": 1}
+    assert s["matrix"]["unknown"] == {"style": 1}
+    text = bench.render([scored], judge=True)
+    assert "precision" in text and "1/3" in text
+    assert "issue class by marker" in text
+    # Cached: no second call.
+    bench.score(label, [case], assign=True)
+    assert len(calls) == 1
+    # A changed issue list makes the assignment stale.
+    case["bugs"][0]["summary"] = "issue 1, reworded"
+    bench.score(label, [case], assign=True)
+    assert len(calls) == 2
+
+
+def test_a_failed_assignment_is_asked_again_not_counted(
+        tmp_path, monkeypatch):
+    label = tmp_path / "arm"
+    _rep(label, 1, "c1", ["(defect) a is uninitialized"])
+    monkeypatch.setattr(bench, "llm_assign", lambda *a, **k: None)
+    case = _issues_case("defect")
+    s = bench.summarize(bench.score(label, [case], assign=True), judge=True)
+    assert s["bug_chances"] == 0 and s["unjudged"] == 1
+    assert "unknown" not in s
+    assert not json.loads((label / "rep1" / "assign.json").read_text())
+
+
+def test_report_without_assignment_has_no_assignment_table(tmp_path):
+    label = tmp_path / "arm"
+    _rep(label, 1, "c1", ["a is uninitialized here"])
+    text = bench.render([bench.score(label, [_case("0" * 40)])])
+    assert "precision" not in text
+
+
+def test_unknown_findings(tmp_path, monkeypatch):
+    label = tmp_path / "arm"
+    _rep(label, 1, "c1", ["(defect) known", "(minor) new"])
+    monkeypatch.setattr(bench, "llm_assign", lambda *a, **k: ["b1", None])
+    case = _issues_case("defect")
+    scored = bench.score(label, [case], assign=True)
+    assert bench.unknown_findings(label, scored) == [
+        {"case": "c1", "rep": "rep1", "finding": "[a.c:1] (minor) new"}]
+
+
+def test_parse_proposals():
+    good = ('{"issues": [{"id": "x", "class": "minor", "findings": [1]}, '
+            '{"id": "y", "class": "not-real", "findings": [0]}]}')
+    assert [i["id"] for i in bench.parse_proposals(good, 2)] == ["x", "y"]
+    # A finding left out, a bad class, or no JSON: no verdict.
+    assert bench.parse_proposals(good, 3) is None
+    assert bench.parse_proposals(good.replace("minor", "nit"), 2) is None
+    assert bench.parse_proposals("none", 2) is None
+
+
+def test_adjudicate_writes_proposals_and_not_the_cases(tmp_path, source):
+    src, sha = source
+    case = dict(_issues_case("defect"), sha=sha)
+    repos = bench.prepare_repos(tmp_path / "bench", [case], src)
+    cases_file = tmp_path / "cases.json"
+    cases_file.write_text(json.dumps({"cases": [case]}))
+    before = cases_file.read_text()
+    seen = []
+
+    def verify(case_, findings, worktree, history):
+        seen.append((findings, (worktree / "a.c").read_text()))
+        return {"issues": [{"id": "new", "class": "minor",
+                            "findings": [0]}]}
+    out = tmp_path / "proposals.json"
+    unknowns = [{"case": "c1", "rep": "rep1", "finding": "[a.c:1] (minor) x"}]
+    bench.adjudicate(unknowns, [case], repos, out, tmp_path / "wt",
+                     verify=verify, meta={"arm": "arm"})
+    # The verifier reads the case commit, not the later fix.
+    assert seen == [(["[a.c:1] (minor) x"], "int a;\n")]
+    written = json.loads(out.read_text())
+    assert written["arm"] == "arm"
+    assert written["cases"]["c1"]["issues"][0]["id"] == "new"
+    assert cases_file.read_text() == before
+    assert not list((tmp_path / "wt").iterdir())
+
+
+def test_a_preexisting_defect_counts_in_precision_only(tmp_path, monkeypatch):
+    label = tmp_path / "arm"
+    _rep(label, 1, "c1", ["(defect) old bug"])
+    _rep(label, 2, "c1", ["(minor) old bug"])
+    case = _issues_case("defect")
+    case["bugs"][0]["preexisting"] = True
+    monkeypatch.setattr(bench, "llm_assign", lambda *a, **k: ["b1"])
+    scored = bench.score(label, [case], assign=True)
+    s = bench.summarize(scored, judge=True)
+    # No chance in recall or tagged, and no over-mark either way.
+    assert (s["bugs_found"], s["bug_chances"]) == (0, 0)
+    assert s["defects_found"] == 0 and s["untagged"] == []
+    assert (s["others_overmarked"], s["others_found"]) == (0, 0)
+    # A (defect) finding on it is a (defect) finding on a real defect.
+    assert s["precision"] == [1, 1]
+    text = bench.render([scored], judge=True)
+    assert "b1!" not in text and "b1~" not in text
