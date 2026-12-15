@@ -31,7 +31,8 @@ from llm_tool_common.version import VersionAction
 from .defaults import (
     AGY_DEFAULT_MODEL, CLAUDE_DEFAULT_MODEL, CODEX_DEFAULT_MODEL,
     CURSOR_DEFAULT_MODEL, DEFAULT_AGENT, DEFAULT_BACKPORT, DEFAULT_BENCH_JOBS,
-    DEFAULT_JOBS, DEFAULT_LEAN, DEFAULT_LENS_AGENTS, DEFAULT_MODE, DEFAULT_PREFIX, DEFAULT_PRELOAD,
+    DEFAULT_JOBS, DEFAULT_LEAN, DEFAULT_MODE, DEFAULT_PREFIX, DEFAULT_PRELOAD,
+    AGY_LENS_EFFORT, AGY_LENS_MODEL, NO_DEFAULT_LENS_AGENTS,
     DEFAULT_RESULTS_DIRNAME, DEFAULT_STALL_RETRY, DEFAULT_STALL_TIMEOUT,
     DEFAULT_TIMEOUT, DEFAULT_WORKTREES_DIRNAME)
 from .disposition import DEFAULT_TIMEOUT as DISPOSITION_TIMEOUT
@@ -71,26 +72,33 @@ def default_stall_timeout() -> int:
 
 
 def _add_lens_options(parser) -> None:
-    from .models import CLAUDE_EFFORTS
+    from .models import EFFORT_LEVELS
     parser.add_argument(
         "--lenses", action=argparse.BooleanOptionalAction,
         default=_env_flag("LREVIEW_LENSES", None),
-        help="Lens review (claude or agy, full mode): after categorising the "
-             "change, the reviewer starts five lens subagents "
-             "(concurrency, lifecycle, data, semantics, build) and "
-             "verifies every candidate they write. More bugs per run at "
-             "about 2x the cost on claude (lenses at medium effort); "
-             "see lreview/docs/lens-review-evaluation.md. Default: "
-             "$LREVIEW_LENSES, else on for claude in full mode (not "
-             "--github) and off for the other agents; --no-lenses turns "
-             "it off")
+        help="Lens review (full mode): five lenses (concurrency, "
+             "lifecycle, data, semantics, build) each dig into one "
+             "class of bug and write what they suspect, and the "
+             "reviewer verifies every candidate. claude and agy start "
+             "them as subagents after categorising the change. For "
+             "codex and cursor the reviewer stops after categorising, "
+             "lreview runs the lenses as five runs of the same agent, "
+             "then resumes it; for auggie, gemini and opencode lreview "
+             "runs them before the reviewer starts. Cost on claude: "
+             "about 2x an ordinary review (lenses at medium); on "
+             "cursor 3.5x to 5x; see "
+             "lreview/docs/lens-review-evaluation.md. Default: "
+             "$LREVIEW_LENSES, else on in full mode (not --github) for "
+             "every agent but cursor; --no-lenses turns it off")
     parser.add_argument(
         "--lens-model", default=None,
-        help="Model for the lenses (claude: default the review's; "
-             "agy: inherit, flash_lite, flash, or pro; default inherit)")
+        help="Model for the lenses (default the review's; agy: "
+             "inherit, flash_lite, flash, or pro; default flash)")
     parser.add_argument(
-        "--lens-effort", choices=list(CLAUDE_EFFORTS), default=None,
-        help="Effort for the lenses (claude only; default: medium)")
+        "--lens-effort", choices=list(EFFORT_LEVELS), default=None,
+        help="Effort for the lenses (default: medium on claude and "
+             "codex, the agent's own elsewhere; agy lenses take the "
+             "review's)")
 
 
 def _add_conflicts_option(parser) -> None:
@@ -171,11 +179,11 @@ def resolve_model(agent: str, model: str = None) -> str:
 
 def lenses_on(args) -> bool:
     """--lenses or --no-lenses; without either, on for a full-mode
-    review by an agent in DEFAULT_LENS_AGENTS, not for --github."""
+    review by an agent not in NO_DEFAULT_LENS_AGENTS, not for --github."""
     if args.lenses is not None:
         return args.lenses
-    return (args.agent in DEFAULT_LENS_AGENTS and args.mode == "full"
-            and not getattr(args, "github", None))
+    return (args.agent not in NO_DEFAULT_LENS_AGENTS
+            and args.mode == "full" and not getattr(args, "github", None))
 
 
 def check_lenses(args) -> bool:
@@ -194,7 +202,16 @@ def check_lenses(args) -> bool:
     if (args.lens_model or args.lens_effort) and not args.lenses:
         print("error: --lens-model and --lens-effort go with --lenses")
         return False
+    if args.lenses and args.agent == "agy":
+        args.effort = args.effort or AGY_LENS_EFFORT
+        args.lens_model = args.lens_model or AGY_LENS_MODEL
     return True
+
+
+# The agents whose lenses run at DEFAULT_LENS_EFFORT unless
+# --lens-effort; agy's take the review's effort, and the rest have no
+# effort lreview sets.
+LENS_EFFORT_AGENTS = ("claude", "codex")
 
 
 def lens_effort(args):
@@ -202,15 +219,17 @@ def lens_effort(args):
     if args.lens_effort:
         return args.lens_effort
     return (DEFAULT_LENS_EFFORT
-            if lenses_on(args) and args.agent == "claude" else None)
+            if lenses_on(args) and args.agent in LENS_EFFORT_AGENTS
+            else None)
 
 
 def lens_label_args(args) -> str:
-    """The lenses' model (and effort on claude), for the run's summary."""
+    """The lenses' model and effort, for the run's summary."""
     if args.agent == "agy":
         return args.lens_model or "inherit"
     model = args.lens_model or resolve_model(args.agent, args.model)
-    return f"{model or 'default'}, {lens_effort(args)}"
+    return (f"{model or 'default'}, {lens_effort(args) or 'default effort'}"
+            + ("" if args.agent == "claude" else ", run by lreview"))
 
 
 def check_selection(args, model) -> bool:
@@ -948,16 +967,71 @@ def cmd_bench(args) -> int:
                 else bench_dir / d for d in args.labels] or sorted(
             (p for p in bench_dir.iterdir()
              if (p / bench.RUN_FILE).exists()), key=lambda p: p.name)
-        scoreds = [bench.score(d, data["cases"], judge=args.judge)
-                   for d in dirs]
+        judge = args.judge or args.assign
+        scoreds = [bench.score(d, data["cases"], judge=args.judge,
+                               assign=args.assign) for d in dirs]
         if args.json:
             import json as _json
-            print(_json.dumps([{"summary": bench.summarize(s, args.judge),
-                                **s} for s in scoreds], indent=1))
+            print(_json.dumps([{"truth_version": data.get("truth_version"),
+                                "summary": bench.summarize(s, judge), **s}
+                               for s in scoreds], indent=1))
         elif args.by_bug:
-            print(bench.render_bugs(scoreds, judge=args.judge))
+            print(bench.render_bugs(scoreds, judge=judge))
         else:
-            print(bench.render(scoreds, judge=args.judge))
+            print(f"truth version {data.get('truth_version', '-')}\n")
+            print(bench.render(scoreds, judge=judge))
+        return 0
+
+    if args.bench_cmd in ("unknown", "adjudicate"):
+        arm = (Path(args.label).expanduser()
+               if Path(args.label).expanduser().is_dir()
+               else bench_dir / args.label)
+        if not arm.is_dir():
+            print(f"error: no such arm: {arm}")
+            return 1
+        scored = bench.score(arm, cases, assign=True)
+        unknowns = bench.unknown_findings(arm, scored)
+        failed = sum(1 for rep in scored["reps"] for r in rep["rows"]
+                     if r["complete"] and "assigned" not in r)
+        if failed:
+            print(f"warning: the assignment failed for {failed} review(s); "
+                  "run the command again to ask for them",
+                  file=sys.stderr)
+        if args.bench_cmd == "unknown":
+            if args.json:
+                import json as _json
+                print(_json.dumps(unknowns, indent=1))
+            else:
+                for u in unknowns:
+                    print(f"{u['case']} {u['rep']}: {u['finding']}\n")
+                print(f"{len(unknowns)} finding(s) match no issue")
+            return 0
+        if not unknowns:
+            print("no finding without an issue: nothing to adjudicate")
+            return 0
+        out = Path(args.out).expanduser()
+        source = Path(args.repo).expanduser().resolve() if args.repo else None
+        try:
+            repos = bench.prepare_repos(
+                bench_dir, [c for c in cases
+                            if c["id"] in {u["case"] for u in unknowns}],
+                source)
+        except (subprocess.SubprocessError, RuntimeError) as exc:
+            print(f"error: {exc}")
+            return 1
+        print(f"bench: verifying {len(unknowns)} finding(s) in "
+              f"{len({u['case'] for u in unknowns})} case(s)")
+        written = bench.adjudicate(
+            unknowns, cases, repos, out, bench_dir / "worktrees",
+            history=source, jobs=args.jobs,
+            verify=lambda *a: bench.verify_unknowns(*a, model=args.model),
+            meta={"arm": arm.name,
+                  "truth_version": data.get("truth_version")})
+        errors = [c for c, v in written["cases"].items() if "error" in v]
+        print(f"proposals in {out}; edit cases.json by hand from them")
+        if errors:
+            print(f"no valid verdict for: {', '.join(errors)}")
+            return 1
         return 0
 
     if args.bench_cmd == "compare":
@@ -975,10 +1049,11 @@ def cmd_bench(args) -> int:
                   + ", ".join(sorted(d.name for d in overlap)))
             return 1
         result = bench.compare(
-            [bench.score(d, data["cases"], judge=args.judge) for d in base],
-            [bench.score(d, data["cases"], judge=args.judge)
-             for d in variant],
-            judge=args.judge,
+            [bench.score(d, data["cases"], judge=args.judge,
+                         assign=args.assign) for d in base],
+            [bench.score(d, data["cases"], judge=args.judge,
+                         assign=args.assign) for d in variant],
+            judge=args.judge or args.assign,
             without=tuple(filter(None, (args.without or "").split(","))))
         differences = bench.environment_differences(
             bench.environments(base), bench.environments(variant))
@@ -1964,10 +2039,17 @@ def build_parser() -> argparse.ArgumentParser:
         "labels", nargs="*",
         help="Arm labels or directories (default: every arm in the bench "
         "dir)")
-    bench_report.add_argument(
+    verdicts = bench_report.add_mutually_exclusive_group()
+    verdicts.add_argument(
         "--judge", action="store_true",
         help="Ask an LLM whether each finding is the known bug, instead "
              "of the cases' regex patterns (cached per rep)")
+    verdicts.add_argument(
+        "--assign", action="store_true",
+        help="One LLM call for each review assigns each finding to one "
+             "issue of the case or to none (cached per rep); adds "
+             "unknown, false alarms, (defect) precision and the marking "
+             "matrix")
     bench_report.add_argument(
         "--by-bug", action="store_true",
         help="Each known bug's hit rate in each arm, instead of the summary")
@@ -1986,12 +2068,44 @@ def build_parser() -> argparse.ArgumentParser:
     bench_compare.add_argument(
         "--without", metavar="BUG,...",
         help="Known bugs to leave out, such as a label found to be wrong")
-    bench_compare.add_argument(
+    verdicts = bench_compare.add_mutually_exclusive_group()
+    verdicts.add_argument(
         "--judge", action="store_true",
         help="Verdicts from the LLM judge instead of the regex patterns "
              "(cached per rep)")
+    verdicts.add_argument(
+        "--assign", action="store_true",
+        help="Verdicts from the LLM assignment of each finding to one "
+             "issue (cached per rep)")
     bench_compare.add_argument("--json", action="store_true")
     bench_compare.set_defaults(func=cmd_bench)
+
+    bench_unknown = bench_sub.add_parser(
+        "unknown", help="An arm's findings that match no issue of their "
+                        "case (asks the LLM assignment, cached per rep)")
+    bench_common(bench_unknown)
+    bench_unknown.add_argument("label", help="Arm label or directory")
+    bench_unknown.add_argument("--json", action="store_true")
+    bench_unknown.set_defaults(func=cmd_bench, set="all")
+
+    bench_adjudicate = bench_sub.add_parser(
+        "adjudicate", help="Verify an arm's unknown findings and write "
+                           "proposed issue entries to a file (never "
+                           "edits the case file)")
+    bench_common(bench_adjudicate)
+    bench_adjudicate.add_argument("label", help="Arm label or directory")
+    bench_adjudicate.add_argument(
+        "--out", "-o", required=True,
+        help="Where to write the proposed issues (JSON)")
+    bench_adjudicate.add_argument(
+        "--repo", help="A lustre-release checkout: the verifier reads "
+                       "the later history there to find a later fix")
+    bench_adjudicate.add_argument(
+        "--model", default="opus", help="The verifier's model "
+                                        "(default: opus)")
+    bench_adjudicate.add_argument("--jobs", "-j", type=_positive_int,
+                                  default=2)
+    bench_adjudicate.set_defaults(func=cmd_bench, set="all")
 
     stats_p = sub.add_parser(
         "stats", help="Where reviews spent their time and money")

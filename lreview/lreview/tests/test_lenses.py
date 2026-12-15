@@ -234,12 +234,22 @@ class TestReviewCommand:
 
 class TestValidation:
 
-    @pytest.mark.parametrize("kwargs", [{"agent": "codex"},
-                                        {"mode": "light"},
+    @pytest.mark.parametrize("kwargs", [{"mode": "light"},
+                                        {"agent": "codex", "mode": "light"},
                                         {"agent": "agy", "mode": "light"}])
-    def test_claude_or_agy_full_mode_only(self, tmp_path, kwargs):
-        with pytest.raises(ValueError, match="--lenses needs"):
+    def test_full_mode_only(self, tmp_path, kwargs):
+        with pytest.raises(ValueError, match="--lenses needs --mode full"):
             _config(tmp_path, lenses=True, **kwargs)
+
+    def test_every_agent_takes_lenses(self, tmp_path):
+        from lreview.agents import AGENTS
+        for agent in AGENTS:
+            assert _config(tmp_path, agent=agent, lenses=True).lenses
+
+    def test_codex_lens_effort_is_checked_against_the_model(self, tmp_path):
+        with pytest.raises(ValueError, match="does not support"):
+            _config(tmp_path, agent="codex", model="gpt-5.5", lenses=True,
+                    lens_effort="ultra")
 
     def test_lens_effort_is_checked(self, tmp_path):
         with pytest.raises(ValueError, match="ultra"):
@@ -249,7 +259,8 @@ class TestValidation:
         # Valid tiers pass
         for tier in (None, "inherit", "flash_lite", "flash", "pro"):
             _config(tmp_path, agent="agy", lenses=True, lens_model=tier)
-        with pytest.raises(ValueError, match="--lens-effort is claude-only"):
+        with pytest.raises(ValueError,
+                           match="--lens-effort does not apply to agy"):
             _config(tmp_path, agent="agy", lenses=True, lens_effort="medium")
         with pytest.raises(ValueError, match="--lens-model for agy"):
             _config(tmp_path, agent="agy", lenses=True,
@@ -282,18 +293,19 @@ class TestCli:
         from lreview.cli import build_parser
         return build_parser().parse_args(["run", "1", *argv])
 
-    def test_needs_claude_or_agy_and_full_mode(self, capsys):
+    def test_needs_full_mode(self, capsys):
         from lreview.cli import check_lenses
-        assert not check_lenses(self._args("--lenses", "--agent", "codex"))
         assert not check_lenses(self._args("--lenses", "--mode", "light"))
         assert "--lenses needs" in capsys.readouterr().out
+        assert check_lenses(self._args("--lenses", "--agent", "codex"))
+        assert check_lenses(self._args("--lenses", "--agent", "cursor"))
         assert check_lenses(self._args("--lenses"))
         assert check_lenses(self._args("--lenses", "--agent", "agy"))
         assert check_lenses(self._args("--lenses", "--agent", "agy",
                                        "--lens-model", "flash"))
         assert not check_lenses(self._args("--lenses", "--agent", "agy",
                                            "--lens-effort", "medium"))
-        assert "claude-only" in capsys.readouterr().out
+        assert "does not apply to agy" in capsys.readouterr().out
         assert not check_lenses(self._args("--lenses", "--agent", "agy",
                                            "--lens-model", "gemini-4-neon"))
         assert "inherit, flash_lite, flash, pro" in capsys.readouterr().out
@@ -319,23 +331,113 @@ class TestCli:
         assert not check_lenses(self._args("--no-lenses",
                                            "--lens-effort", "high"))
         assert "go with --lenses" in capsys.readouterr().out
-        assert not check_lenses(self._args("--agent", "codex",
+        assert not check_lenses(self._args("--agent", "codex", "--no-lenses",
                                            "--lens-model", "x"))
         assert "go with --lenses" in capsys.readouterr().out
+        assert check_lenses(self._args("--agent", "codex",
+                                       "--lens-model", "x"))
         assert check_lenses(self._args("--lens-effort", "high"))
 
-    def test_lens_effort_defaults_to_medium_for_claude_only(self):
+    def test_lens_effort_defaults_to_medium_for_claude_and_codex(self):
         from lreview.cli import lens_effort
         assert lens_effort(self._args()) == "medium"
+        assert lens_effort(self._args("--agent", "codex")) == "medium"
         assert lens_effort(self._args("--lenses", "--lens-effort",
                                       "high")) == "high"
         assert lens_effort(self._args("--lenses", "--agent", "agy")) is None
+        assert lens_effort(self._args("--agent", "cursor")) is None
         assert lens_effort(self._args("--no-lenses")) is None
+
+    def test_summary_says_who_runs_the_lenses(self):
+        from lreview.cli import lens_label_args
+        assert "run by lreview" not in lens_label_args(self._args())
+        assert lens_label_args(self._args(
+            "--agent", "codex", "--model", "gpt-5.5")) == (
+                "gpt-5.5, medium, run by lreview")
+        assert "default effort, run by lreview" in lens_label_args(
+            self._args("--agent", "cursor"))
+
+
+class TestExternalLenses:
+    """Agents with no subagent lreview can define: lreview runs the
+    lenses and the reviewer reads what they wrote."""
+
+    @pytest.mark.parametrize("agent", ["auggie", "gemini", "opencode"])
+    def test_task_says_the_lenses_already_ran(self, tmp_path, agent):
+        text = review_prompt(_config(tmp_path, agent=agent, lenses=True))
+        assert "### TASK 1D: Specialist lenses (already run)" in text
+        assert "Agent tool" not in text and "invoke_subagent" not in text
+        assert "./review-context/LENS-*.json" in text
+        assert "LENS DISPOSITIONS" in text
+
+    @pytest.mark.parametrize("agent", ["codex", "cursor"])
+    def test_task_stops_the_reviewer_for_the_lenses(self, tmp_path, agent):
+        from lreview.lenses import WAIT_LINE
+        text = review_prompt(_config(tmp_path, agent=agent, lenses=True))
+        assert "(lreview runs them while you wait)" in text
+        assert "./review-context/CHANGES.md" in text
+        assert f"`{WAIT_LINE}`" in text
+        assert "LENS DISPOSITIONS" in text
+        assert "Agent tool" not in text and "invoke_subagent" not in text
+
+    def test_preloaded_protocol_carries_it(self, tmp_path):
+        config = _config(tmp_path, agent="codex", lenses=True, preload=True)
+        text = preload_file(config).read_text()
+        assert "(lreview runs them while you wait)" in text
+        assert text.index("TASK 1D") < text.index(TASK_2_HEADING)
+
+    def test_lens_prompt_carries_the_reviewers_list(self, tmp_path):
+        from lreview.lenses import external_lens_prompt
+        text = external_lens_prompt("data", tmp_path / "p", tmp_path / "wt",
+                                    None, "foo(): fix\nbar(): refactor\n")
+        assert "the lead reviewer's list" in text
+        assert "        foo(): fix\n        bar(): refactor\n" in text
+        assert "none given" not in text
+
+    def test_codex_resume_command(self):
+        from lreview.agents import get_agent
+        cmd = get_agent("codex").build_cmd("gpt-5.5", "high", [], "GO",
+                                           resume="thread-1", lean=True)
+        assert cmd[:4] == ["codex", "exec", "resume", "--json"]
+        assert cmd[-2:] == ["thread-1", "GO"]
+        assert cmd[cmd.index("-m") + 1] == "gpt-5.5"
+
+    def test_reviewer_gets_no_lens_agent(self, tmp_path):
+        cmd = build_agent_cmd(_config(tmp_path, agent="codex", lenses=True))
+        assert "--agents" not in cmd and "Agent" not in " ".join(cmd[:-1])
+
+    def test_lens_prompt(self, tmp_path):
+        from lreview.lenses import external_lens_prompt
+        text = external_lens_prompt("data", tmp_path / "p", tmp_path / "wt",
+                                    "diff --git a/x b/x\n")
+        assert LENS_PROMPT_PATH.read_text().splitlines()[0] in text
+        assert "diff --git a/x b/x" in text
+        assert "    Lens: data\n" in text
+        assert f"Output directory: {tmp_path}/wt/review-context" in text
+        assert "none given" in text
+
+    def test_external_only_for_agents_without_subagents(self, tmp_path):
+        from lreview.runner import external_lenses
+        assert not external_lenses(_config(tmp_path, lenses=True))
+        assert not external_lenses(_config(tmp_path, agent="agy",
+                                           lenses=True))
+        assert external_lenses(_config(tmp_path, agent="codex",
+                                       lenses=True))
+        assert not external_lenses(_config(tmp_path, agent="codex"))
+
+    def test_a_stall_retry_keeps_their_files(self, tmp_path):
+        ctx = tmp_path / "review-context"
+        ctx.mkdir()
+        (ctx / "LENS-data.json").write_text("{}")
+        (tmp_path / "review-metadata.json").write_text("{}")
+        _remove_artifacts(tmp_path, keep_lenses=True)
+        assert (ctx / "LENS-data.json").exists()
+        assert not (tmp_path / "review-metadata.json").exists()
 
 
 class TestDefault:
-    """Without --lenses or --no-lenses: on for claude full-mode reviews,
-    off for everything else."""
+    """Without --lenses or --no-lenses: on for full-mode reviews by
+    every agent but cursor."""
 
     @pytest.fixture(autouse=True)
     def _no_user_settings(self, tmp_path, monkeypatch):
@@ -354,11 +456,38 @@ class TestDefault:
         assert self._settled("run", "1", "--agent", "claude") is True
         assert self._settled("bench", "run") is True
 
-    def test_off_for_the_other_agents(self):
+    def test_on_for_every_agent_but_cursor(self):
         from lreview.agents import AGENTS
-        from lreview.defaults import DEFAULT_LENS_AGENTS
-        for agent in sorted(set(AGENTS) - set(DEFAULT_LENS_AGENTS)):
-            assert self._settled("run", "1", "--agent", agent) is False
+        for agent in AGENTS:
+            assert self._settled("run", "1", "--agent", agent) is (
+                agent != "cursor")
+            assert self._settled("run", "1", "--agent", agent,
+                                 "--no-lenses") is False
+
+    def test_lenses_turns_them_on_for_cursor(self):
+        assert self._settled("run", "1", "--agent", "cursor",
+                             "--lenses") is True
+        assert self._settled("bench", "run", "--agent", "cursor") is False
+
+    def _args(self, *argv):
+        from lreview.cli import build_parser, check_lenses
+        args = build_parser().parse_args(list(argv))
+        assert check_lenses(args)
+        return args
+
+    def test_agy_lens_review_defaults(self):
+        args = self._args("run", "1", "--agent", "agy")
+        assert (args.effort, args.lens_model) == ("medium", "flash")
+        args = self._args("run", "1", "--agent", "agy", "--effort", "high",
+                          "--lens-model", "inherit")
+        assert (args.effort, args.lens_model) == ("high", "inherit")
+        args = self._args("run", "1", "--agent", "agy", "--no-lenses")
+        assert (args.effort, args.lens_model) == (None, None)
+
+    def test_other_agents_keep_their_effort(self):
+        for agent in ("claude", "codex"):
+            args = self._args("run", "1", "--agent", agent)
+            assert args.effort is None and args.lens_model is None
 
     def test_off_where_lenses_do_not_apply(self):
         assert self._settled("run", "1", "--mode", "light") is False

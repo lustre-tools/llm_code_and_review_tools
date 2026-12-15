@@ -22,9 +22,14 @@ them as found by no run, which they were.
 Which bug each variant found, run by run, is in
 `lens-review-benchmark-results.md`.
 
-Lens reviews are the default for the claude agent since 2026-12
-(`--no-lenses` for an ordinary review). The other agents keep ordinary
-reviews until they have bench runs of their own.
+Lens reviews are the default in full mode for every agent but cursor
+since 2026-12 (`--no-lenses` for an ordinary review, `--lenses` on
+cursor). Everything below, up to "Other agents", was measured on claude.
+On codex and cursor lreview runs the lenses between TASK 1C and Task 2,
+the same order as here, by stopping and resuming the reviewer. On
+auggie, gemini and opencode it runs them before the reviewer starts,
+without the reviewer's list of changed functions. "Other agents" has
+what was measured on cursor and agy.
 
 ## Summary
 
@@ -438,6 +443,58 @@ of their own (lreview now stops both). Still open:
   least sometimes); the `hard` labels are stale (Sonnet at high now finds
   three of them every time); regex scoring overcounts (37 judged against 46
   by regex on the same reviews), so always use `--judge`.
+
+## Other agents
+
+**cursor: off by default.** On cursor a lens review found no more known
+bugs than a second ordinary run, which costs less. Measured on the hard
+set (13 cases, 13 known bugs), 2 reps an arm, judged with `--judge`,
+Cursor CLI 2026.12.04, reviewer `cursor-grok-4.6-high`, costs at
+Cursor's list prices for Grok:
+
+| Arm | Known bugs (bug-runs) | Found in any rep | Cost a review | Time a review |
+|---|---|---|---|---|
+| `--no-lenses` | 14/26 | 8/13 | $1.93 | about 6.5 min |
+| lenses on `grok-4.6-medium` | 14/26 | 7/13 | $6.85 | about 12.5 min |
+| lenses on `grok-4.6-high` (the review's model) | 17/26 | 10/13 | $9.97 | 15 to 25 min |
+
+- With lenses on high the gain is 1.5 known bugs a pass, with a standard
+  error of 1.1: not significant. Two ordinary runs ($3.86) find 8/13 in
+  at least one run; one high-lens review ($9.97) finds 8.5/13 on
+  average. The lenses are 61% (medium) to 73% (high) of a lens review's
+  cost.
+- With lenses on medium, most of the loss was in the lenses: of 12
+  missed bug-runs, the lenses never wrote 6, wrote 3 with the wrong
+  consequence, and the resumed reviewer dropped 3 that a lens had found,
+  one of them with an elimination of the kind the settle rules forbid.
+- The mechanics worked: in 28 lens reviews every reviewer stopped after
+  TASK 1C and was resumed, and `--lens-model` reached the lenses. In one
+  review two lenses failed on a Cursor `RetriableError` and the review
+  went on with three; lreview does not run a failed lens again.
+- 13 bugs give a standard error of about 1 known bug a pass, too coarse
+  to see a gain the size claude showed: "no gain detected", not "no
+  gain". `--lenses` stays for a deep review of a risky change.
+
+**agy: lens reviews at medium effort with flash lenses.** One commit
+(`87fe600803`, 16 lines), neon 4. All five lens subagents ran in
+parallel and the reviewer settled every candidate. Tokens are the
+reviewer's only: agy does not report its subagents'.
+
+| Arm | Wall time | Reviewer tokens | Lens candidates | Pre-existing issues |
+|---|---|---|---|---|
+| `high`, `inherit` lenses (the old default) | 28m05s | 5.43M | 6 from 4 lenses | 3 |
+| `--effort medium --lens-model flash` (the default) | 11m09s | 1.27M | 2 from 2 lenses | 1 |
+| `--no-lenses`, `high` | 8m50s | 3.12M | none | none |
+| `--no-lenses --effort medium` | 3m41s | 0.83M | none | none |
+
+agy subagents take no effort of their own and only the tiers `inherit`,
+`flash_lite`, `flash` and `pro`. Running agy's lenses as lreview does
+for codex (stop, run the lenses as agy runs, resume with
+`--conversation`) would give them any model and effort; not tried.
+
+**codex** has run live once (gpt-6.2-sol, lenses at medium): the reviewer
+stopped, the lenses ran on its list and it was resumed. **auggie, gemini
+and opencode** have run only against stub binaries.
 
 ## Not tested
 

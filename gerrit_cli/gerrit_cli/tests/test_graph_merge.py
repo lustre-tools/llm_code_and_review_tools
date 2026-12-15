@@ -87,9 +87,12 @@ def test_a_graph_without_merges_is_unchanged(monkeypatch):
                     [(10, 20), (20, 30), (30, 100)], {})
 
     def strip(p):
-        return {k: v for k, v in p.items() if k not in ("generated_at", "generated_ts")} \
+        return {k: v for k, v in p.items() if k != "generated_at"} \
             | {"stats": {k: v for k, v in p["stats"].items() if k != "generated_at"}}
 
+    # generated_ts also lands in stats.summary.as_of: a second boundary
+    # between the two builds would differ there
+    monkeypatch.setattr(build_mod.time, "time", lambda: 1_800_000_000.0)
     now = strip(_assemble_payload(plain()))
     monkeypatch.setattr(build_mod, "_collapse_merges", lambda ctx: 0)
     assert strip(_assemble_payload(plain())) == now

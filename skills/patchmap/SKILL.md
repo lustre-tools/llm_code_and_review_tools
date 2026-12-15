@@ -17,7 +17,7 @@ Read it before searching session transcripts for who owns a patch.  It
 answers in milliseconds, and a transcript search does not.
 
 ```bash
-patchmap show                     # every row, with its session's name
+patchmap show                     # every row, with its session's name (or: list)
 patchmap show --mine              # this session's rows
 patchmap show --session "ext4"    # one session's, by id prefix or name text
 patchmap show --stale             # rows whose worktree on this host is gone

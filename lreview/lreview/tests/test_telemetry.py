@@ -447,3 +447,72 @@ def test_codex_log(tmp_path):
     assert s["plan_pct_est"] == pytest.approx(1.5 * 0.057)
     assert s["categories"]["git"]["count"] == 1
     assert s["main_calls"] == 2
+
+
+class TestParseReview:
+    """A review whose lenses lreview ran: the lens logs and the
+    reviewer's run before them count in its telemetry."""
+
+    @staticmethod
+    def _cursor(path, seconds, tokens):
+        path.write_text(json.dumps(
+            {"type": "result", "subtype": "success",
+             "duration_ms": seconds * 1000,
+             "usage": {"inputTokens": tokens, "outputTokens": 10,
+                       "cacheReadTokens": 0, "cacheWriteTokens": 0}})
+            + "\n")
+
+    def test_cursor_review_with_lenses(self, tmp_path):
+        from lreview.telemetry import parse_review, write_telemetry
+        log = tmp_path / "kreview-3_ps1-x.1.log"
+        self._cursor(log, 200, 1000)
+        self._cursor(log.with_suffix(".before-lenses.jsonl"), 100, 500)
+        self._cursor(log.with_suffix(".lens-data.jsonl"), 300, 2000)
+        self._cursor(log.with_suffix(".lens-build.jsonl"), 500, 3000)
+        # another review's lens log, and a lens's prompt, are not this
+        # review's
+        self._cursor(tmp_path / "kreview-3_ps1-x.10.lens-data.jsonl",
+                     999, 99999)
+        log.with_suffix(".lens-data.prompt.md").write_text("prompt")
+        tel = parse_review(log)
+        s = tel.summary()
+        assert s["tokens"]["new_input"] == 6500
+        assert s["tokens"]["output"] == 40
+        assert s["wall_s"] == 800.0     # 100 + 200 + the slowest lens
+        assert s["lens_runs"] == 2 and s["subagents"] == 2
+        assert s["part_logs"] == ["kreview-3_ps1-x.1.before-lenses.jsonl",
+                                  "kreview-3_ps1-x.1.lens-build.jsonl",
+                                  "kreview-3_ps1-x.1.lens-data.jsonl"]
+        assert parse_log(log).summary()["tokens"]["new_input"] == 1000
+        dest = tmp_path / "t.json"
+        assert write_telemetry(log, dest)["lens_runs"] == 2
+        assert json.loads(dest.read_text())["tokens"]["new_input"] == 6500
+
+    def test_codex_review_with_lenses(self, tmp_path):
+        from lreview.telemetry import parse_review
+
+        def codex(path, tokens, commands):
+            events = [{"type": "thread.started", "thread_id": "t"}]
+            events += [{"type": "item.completed", "item": {
+                "id": f"i{n}", "type": "command_execution",
+                "command": "git show", "aggregated_output": "x",
+                "exit_code": 0}} for n in range(commands)]
+            events.append({"type": "turn.completed", "usage": {
+                "input_tokens": tokens, "cached_input_tokens": tokens // 2,
+                "output_tokens": 100, "reasoning_output_tokens": 50}})
+            path.write_text("\n".join(json.dumps(e) for e in events))
+
+        log = tmp_path / "kreview-3_ps1-x.1.log"
+        codex(log, 1000, 2)
+        codex(log.with_suffix(".before-lenses.jsonl"), 1000, 1)
+        codex(log.with_suffix(".lens-semantics.jsonl"), 4000, 5)
+        s = parse_review(log).summary()
+        assert s["tokens"]["cache_read"] == 3000
+        assert s["tokens"]["output"] == 300
+        assert s["main_calls"] == 4     # the reviewer's 3 commands, + 1
+        assert s["tool_calls"] == 8
+
+    def test_review_without_lenses_is_its_log(self, review_log):
+        from lreview.telemetry import parse_review
+        assert parse_review(review_log).summary() == \
+            parse_log(review_log).summary()

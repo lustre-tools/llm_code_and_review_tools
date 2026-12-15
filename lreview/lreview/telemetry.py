@@ -15,6 +15,7 @@ Codex logs carry one usage total and no per-call detail; they get
 totals only.
 """
 
+import glob
 import json
 import re
 from collections import defaultdict
@@ -239,6 +240,10 @@ class Telemetry:
     agy_usage: dict = field(default_factory=dict)
     tool_count: int = 0
     complete: bool = False
+    # The logs folded in by parse_review: the reviewer's run before
+    # the lenses, and one run per lens
+    part_logs: list = field(default_factory=list)
+    lens_runs: int = 0
 
     # -- derived -------------------------------------------------------
     def main_calls(self):
@@ -367,7 +372,8 @@ class Telemetry:
                       if self.reported_api_seconds else None),
             "calls": len(self.calls),
             "main_calls": (len(main) if not self.codex_usage
-                           else len(self.tools) + 1),
+                           else sum(t.agent == "main"
+                                    for t in self.tools) + 1),
             "subagents": self.subagents,
             "tool_calls": len(self.tools),
             "cost_usd": (round(self.reported_cost, 4)
@@ -383,6 +389,8 @@ class Telemetry:
             "starting_context": self.starting_context,
             "peak_context": self.peak_context,
             "tool_output_tokens": carried,
+            "lens_runs": self.lens_runs,
+            "part_logs": self.part_logs,
             "categories": {k: {kk: round(vv, 4) for kk, vv in v.items()}
                            for k, v in self.by_category().items()},
         }
@@ -838,13 +846,100 @@ def _attribute(tel: Telemetry) -> None:
                 tool.reread_cost = tool.tokens * p_read * (len(later) - 1)
 
 
+def part_logs(log_path: Path) -> tuple:
+    """(before, lenses): the logs lreview writes beside a review's
+    when it runs the lenses itself, the reviewer's run up to TASK 1C
+    (None if there was none) and one log per lens."""
+    log_path = Path(log_path)
+    before = log_path.with_suffix(".before-lenses.jsonl")
+    lenses = sorted(log_path.parent.glob(
+        glob.escape(log_path.stem) + ".lens-*.jsonl"))
+    return (before if before.is_file() else None), lenses
+
+
+def _sum(*values):
+    present = [v for v in values if v is not None]
+    return sum(present) if present else None
+
+
+def _sum_dicts(*dicts) -> dict:
+    out: dict = {}
+    for d in dicts:
+        for key, value in d.items():
+            out[key] = out.get(key, 0) + (value or 0)
+    return out
+
+
+def parse_review(path: Path) -> Telemetry:
+    """parse_log for a whole review: the reviewer's log, with the runs
+    lreview made for the lenses folded in.  Tokens, cost and calls add
+    up; the wall time is the reviewer's runs plus the slowest lens,
+    which ran at once with the others."""
+    tel = parse_log(path)
+    before_path, lens_paths = part_logs(path)
+    if before_path is None and not lens_paths:
+        return tel
+    before = parse_log(before_path) if before_path else None
+    lenses = [(p, parse_log(p)) for p in lens_paths]
+    reviewer = [t for t in (before, tel) if t is not None]
+    wall = (sum(t.wall for t in reviewer)
+            + max((t.wall for _, t in lenses), default=0.0))
+
+    calls, tools, labels = [], [], []
+
+    def take(part: Telemetry, prefix: str = "") -> None:
+        offset = len(calls)
+        for call in part.calls:
+            call.index += offset
+            if prefix:
+                call.agent = (prefix if call.agent == "main"
+                              else f"{prefix}:{call.agent}")
+            calls.append(call)
+        for tool in part.tools:
+            tool.call += offset
+            if prefix:
+                tool.agent = (prefix if tool.agent == "main"
+                              else f"{prefix}:{tool.agent}")
+            tools.append(tool)
+        if not prefix:
+            labels.extend((i + offset, label) for i, label in part.labels)
+
+    for part in reviewer:
+        take(part)
+    for lens_path, part in lenses:
+        take(part, "lens-" + lens_path.name.rsplit(".lens-", 1)[1]
+             .removesuffix(".jsonl"))
+
+    parts = [t for _, t in lenses] + ([before] if before else [])
+    tel.calls, tel.tools, tel.labels = calls, tools, labels
+    starts = [t.started for t in [tel, *parts] if t.started]
+    ends = [t.finished for t in [tel, *parts] if t.finished]
+    tel.started = min(starts) if starts else None
+    tel.finished = max(ends) if ends else None
+    tel.reported_seconds = wall or None
+    for name in ("reported_cost", "reported_tokens", "reported_api_seconds",
+                 "reported_turns", "thinking_tokens", "reported_output"):
+        setattr(tel, name, _sum(getattr(tel, name),
+                                *(getattr(t, name) for t in parts)))
+    for name in ("codex_usage", "cursor_usage", "agy_usage", "side_models"):
+        if any(getattr(t, name) for t in [tel, *parts]):
+            setattr(tel, name, _sum_dicts(
+                *(getattr(t, name) for t in [tel, *parts])))
+    tel.codex_messages += sum(t.codex_messages for t in parts)
+    tel.subagents += len(lenses) + sum(t.subagents for t in parts)
+    tel.lens_runs = len(lenses)
+    tel.part_logs = [p.name for p in
+                     ([before_path] if before_path else []) + lens_paths]
+    return tel
+
+
 def write_telemetry(log_path: Path, dest: Path,
                     run: Optional[dict] = None) -> Optional[dict]:
     """Parse a finished review's log and save the full breakdown next
     to it, with `run` (how lreview ran it); returns the summary, or
     None when the log cannot be read."""
     try:
-        tel = parse_log(log_path)
+        tel = parse_review(log_path)
     except OSError:
         return None
     data = tel.to_json()
