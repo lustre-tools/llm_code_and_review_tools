@@ -74,6 +74,10 @@ def cover_message(entry: dict, spec: Optional[dict]) -> Optional[str]:
     so earlier findings not repeated here read as tracked, not
     forgotten."""
     message = clean_message(entry) if spec is None else spec.get("message")
+    from .conflicts import section
+    landing = section(entry.get("conflicts"))
+    if landing:
+        message = f"{message}\n\n{landing}" if message else landing
     iteration = entry.get("memory_reviews")
     if iteration:
         note = (f"(review iteration {iteration} of this change, with "

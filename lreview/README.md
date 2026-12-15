@@ -483,6 +483,40 @@ and found no more. `docs/lens-review-evaluation.md` has the measurements and
 - The results record the lens setup: `lenses` in `summary.json` and the
   telemetry (`sonnet/medium`), and in `bench-run.json`.
 
+## Landing conflicts (`--conflicts`)
+
+While each review of a Gerrit change runs, lreview runs
+`gerrit conflicts <change> --all` beside it. The step uses nothing the
+review produces and never touches the review's worktree. The command
+trial-merges the change with the open changes on its files, in both
+landing orders. It skips changes with no update in the last 30 days. It also finds a
+test, fail_loc or connect flag value that two changes define. A run
+takes about 6 s.
+
+A landing conflict, a silent collision or a `needs-rebase` status
+starts one claude session. The session uses the review's model on
+claude, at medium effort. It runs in a worktree of its own, which
+lreview removes when the session ends. The session reads the result and gerrit-patch-workflow's
+`deconflicting.md`. It writes a short "Landing conflicts" report. The
+report gives one remedy for each collision: move a hunk, take a free
+test number, stack the changes, build on an empty merge, or wait. The
+session can run only read-only `gerrit` and `git` commands.
+The session only reports. It edits nothing and posts nothing. When the
+other change has to move, the report names that change and the
+collision only.
+
+The report goes at the end of the review's Gerrit message (a clean
+review's "Looks good" message too) and of its Markdown report. The
+manifest entry keeps the record under `conflicts`. The command's whole
+result is `runs/<run>/conflicts-<slug>.json`, and the session's log is
+beside the review's log as `conflicts-<slug>-*.log`. A clean merge that edits
+the same function (`watch`) does not start the session.
+
+The step is on by default. `--no-conflicts` (config `conflicts = false`,
+`LREVIEW_CONFLICTS=0`) turns it off. `--local` and `--github` reviews
+skip it: they have no open change to compare. `lreview bench` never
+runs it.
+
 ## VM validation (`--validate`)
 
 A review finds bugs by reading source. `--validate` adds a phase that
@@ -1152,6 +1186,7 @@ opencode's `--model` wants the `provider/model` form.
 | `--fallback-agent NAME` | none (or `$LREVIEW_FALLBACK_AGENT`) | Review once more with this agent, at its default model, when the provider's safety classifier refuses a review; summary.json records `fallback_from` |
 | `--model NAME` | `$LREVIEW_MODEL`, else the backend's default (marked in `lreview models`); auggie, gemini and opencode use their CLI's own | Model for the review runs. See `lreview models`, `lreview models --agent agy`, `auggie model list --json` or `agent --list-models`. |
 | `--effort LEVEL` | `high` for claude, else the agent's own (or `$LREVIEW_EFFORT`) | Reasoning effort: low/medium/high/xhigh/max, plus `ultra` on the codex models that have it — claude/agy (`--effort`), codex (`-c model_reasoning_effort=...`) or auggie (`--thinking`); ignored for gemini/opencode/cursor (a cursor model slug carries its effort). Known model ladders are checked before the run; agy and Auggie validate per-model effort support |
+| `--conflicts` / `--no-conflicts` | on (`$LREVIEW_CONFLICTS=0` for off) | Beside each Gerrit review, `gerrit conflicts` on the change and a "Landing conflicts" report in the message; see "Landing conflicts" |
 | `--lenses` / `--no-lenses` | on in full mode, off for light and `--github` (`$LREVIEW_LENSES=0` for off) | Five lenses feed the reviewer: subagents on claude and agy, run by lreview for the other agents; see "Lens reviews" |
 | `--lens-model M` | the review's model | Model for the lenses |
 | `--lens-effort LEVEL` | `medium` on claude and codex, else the agent's own | Effort for the lenses (not agy) |
@@ -1199,6 +1234,7 @@ in psN." message, but only when named (`lreview post 69459`, or
 | `LREVIEW_EFFORT` | Default for `--effort` (else `high` for claude, the agent's own for the others) |
 | `LREVIEW_LEAN` | `0` turns `--lean` off by default |
 | `LREVIEW_PRELOAD` | `0` turns `--preload` off by default |
+| `LREVIEW_CONFLICTS` | `0` turns `--conflicts` off by default |
 | `LREVIEW_RESULTS_DIR` | Default for `--results-dir` |
 | `LREVIEW_PROMPTS_UPDATE` | Prompts auto-update: `auto` (default), `warn` (ask first), `off` |
 | `LREVIEW_PREFIX` | Default for `--prefix`; `<model>` substituted |

@@ -414,6 +414,8 @@ class ReviewResult:
     fallback_from: Optional[str] = None
     # The manifest's "validation" record when --validate ran (validate.py)
     validation: Optional[dict] = None
+    # The manifest's "conflicts" record when --conflicts ran (conflicts.py)
+    conflicts: Optional[dict] = None
     # The run directory this review's artifacts were written to; None
     # for a result whose artifacts sit in the results directory itself
     run_dir: Optional[Path] = None
@@ -458,6 +460,9 @@ class BatchConfig:
     lenses: bool = False
     lens_model: Optional[str] = None
     lens_effort: Optional[str] = None
+    # Beside each Gerrit review: `gerrit conflicts` on the change, and on
+    # a collision a report for the review's message (conflicts.py)
+    conflicts: bool = False
     # Added to the agent's environment (e.g. lreview bench's offline PATH)
     env: dict = field(default_factory=dict)
     agent_args: list[str] = field(default_factory=list)
@@ -1864,7 +1869,9 @@ def _review_and_cleanup(
             _log(f"[{change.slug}] resuming Claude session "
                  f"{session.session_id} ({session.reviewed})")
 
+    conflict_check = None
     try:
+        conflict_check = _start_conflicts(config, change, log_path)
         result = run_review(config, change, worktree_dir,
                             log_path=log_path, session=session)
         fallback = _refusal_fallback(config, result)
@@ -1885,12 +1892,20 @@ def _review_and_cleanup(
         if config.validate is not None and result.status == STATUS_FINDINGS:
             result.validation = _validate(config, change, worktree_dir,
                                           result)
+        if conflict_check is not None:
+            record = conflict_check.join()
+            conflict_check = None
+            if result.status in (STATUS_FINDINGS, STATUS_CLEAN):
+                result.conflicts = record
+                _add_conflicts_markdown(result)
     except Exception as exc:  # noqa: BLE001 - one bad review must not
         # abort the batch or strand the other results
         _log(f"[{change.slug}] FAILED with unexpected error: {exc!r}")
         result = ReviewResult(change, STATUS_FAILED,
                               mode=config.mode, error=repr(exc))
     finally:
+        if conflict_check is not None:
+            conflict_check.join()   # never leave its session running
         if tracker:
             tracker.finish(change.slug)
         if cleanup and not config.keep_worktrees:
@@ -1961,6 +1976,64 @@ def _validate(config: BatchConfig, change, worktree_dir: Path,
         _log(f"[{change.slug}] validation FAILED: {exc!r}")
         return {"status": "failed", "error": repr(exc), "json": None,
                 "counts": None, "posted": False}
+
+
+def _add_conflicts_markdown(result: ReviewResult) -> None:
+    """The landing conflicts report at the end of the review's
+    Markdown report too."""
+    from .conflicts import section
+    text = section(result.conflicts)
+    path = result.markdown_path
+    if not text or path is None or not path.is_file():
+        return
+    try:
+        with open(path, "a") as f:
+            f.write(f"\n\n## Landing conflicts\n\n```\n{text}\n```\n")
+    except OSError as exc:
+        _log(f"[{result.change.slug}] warning: could not add the "
+             f"landing conflicts to {path.name}: {exc}")
+
+
+class _ConflictCheck:
+    """The landing conflicts step (conflicts.py) in a thread of its own,
+    started with the review: it needs nothing the review produces and
+    never touches the review's worktree."""
+
+    def __init__(self, config: BatchConfig, change, log_path: Path):
+        self.record: Optional[dict] = None
+        self._thread = threading.Thread(
+            target=self._run, args=(config, change, log_path),
+            name=f"conflicts-{change.slug}", daemon=True)
+        self._thread.start()
+
+    def _run(self, config, change, log_path) -> None:
+        from . import conflicts
+        # Not kreview-*.log, which stats and chat take for a review's log
+        advisor_log = log_path.with_name(
+            "conflicts-" + log_path.name.removeprefix("kreview-"))
+        result_path = (config.run_dir / f"conflicts-{change.slug}"
+                       f"{artifact_tag(config.mode)}.json")
+        try:
+            self.record = conflicts.run(config, change, advisor_log,
+                                        result_path)
+        except Exception as exc:  # noqa: BLE001 - the review stands
+            _log(f"[{change.slug}] conflict check FAILED: {exc!r}")
+            self.record = {"status": "error", "error": repr(exc),
+                           "collisions": [], "report": None}
+
+    def join(self) -> Optional[dict]:
+        self._thread.join()
+        return self.record
+
+
+def _start_conflicts(config: BatchConfig, change,
+                     log_path: Path) -> Optional[_ConflictCheck]:
+    """Start the landing conflicts step for a change on Gerrit; None
+    when it is off or does not apply."""
+    from .conflicts import applies
+    if not config.conflicts or not applies(change):
+        return None
+    return _ConflictCheck(config, change, log_path)
 
 
 def record_telemetry(config: BatchConfig, result: ReviewResult):
@@ -2291,6 +2364,7 @@ def update_summary(results_dir: Path, results: list[ReviewResult],
                 "stalls": result.stalls or None,
                 "fallback_from": result.fallback_from,
                 "validation": result.validation,
+                "conflicts": result.conflicts,
                 "posted": False,
                 "reviewed_at": datetime.now(timezone.utc).isoformat(
                     timespec="seconds"),

@@ -101,6 +101,21 @@ def _add_lens_options(parser) -> None:
              "review's)")
 
 
+def _add_conflicts_option(parser) -> None:
+    parser.add_argument(
+        "--conflicts", action=argparse.BooleanOptionalAction,
+        default=_env_flag("LREVIEW_CONFLICTS", True),
+        help="Beside each review of a Gerrit change, run 'gerrit conflicts' "
+             "on it (all tiers, changes updated in the last 30 days). On "
+             "a collision, one claude session writes a 'Landing "
+             "conflicts' report with remedies (move a hunk, a free test "
+             "number, a stacking order, an empty merge), added to the "
+             "review's message and Markdown report. It runs while the "
+             "review runs. Not for --local or "
+             "--github reviews. Default: $LREVIEW_CONFLICTS, else on; "
+             "--no-conflicts turns it off")
+
+
 def _env_flag(name: str, default: Optional[bool]) -> Optional[bool]:
     value = os.environ.get(name, "").strip().lower()
     if not value:
@@ -779,6 +794,7 @@ def cmd_run(args) -> int:
         lenses=args.lenses,
         lens_model=args.lens_model,
         lens_effort=lens_effort(args),
+        conflicts=bool(getattr(args, "conflicts", False)),
         agent_args=args.agent_arg or [],
         allowed_tools=args.allow_tool or [],
         validate=vcfg,
@@ -1881,6 +1897,7 @@ def build_parser() -> argparse.ArgumentParser:
              "codex-only, and gpt-5.5 / gpt-5.3-codex-spark stop at "
              "xhigh; see 'lreview models'")
     _add_lens_options(run_p)
+    _add_conflicts_option(run_p)
     run_p.add_argument(
         "--chat", action="store_true",
         help="When the review ends, go on in its conversation "

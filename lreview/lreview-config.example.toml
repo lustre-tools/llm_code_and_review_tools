@@ -47,6 +47,8 @@
 #                                     # "Lens reviews"
 # lens-model = "opus"                 # the review's model (agy: flash)
 # lens-effort = "high"                # medium (claude, codex)
+# conflicts = false                   # true: 'gerrit conflicts' after
+#                                     # each Gerrit review
 
 # [chat]
 # model = "opus"
