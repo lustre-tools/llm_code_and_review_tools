@@ -371,7 +371,7 @@ def get_tool_description() -> ToolDescription:
                     "jira transition PROJ-123 31",
                     'jira transition PROJ-123 "Start Progress" --comment "Starting work"',
                     'jira transition PROJ-123 "Done" --resolution Fixed',
-                    'jira transition PROJ-123 "Closed" --resolution "Won\'t Do"',
+                    'jira transition PROJ-123 "Resolved" --resolution "Won\'t Do"',
                 ],
                 output_fields=["issue_key", "transition_id", "status_before", "status_after", "comment_added", "resolution"],
                 next_actions=["get"],
