@@ -33,6 +33,34 @@ MB, unless `--dedicated`) and the VM disk has room.  Output is JSON.
 Ask the user before `--dedicated` (it gives away all memory ltvm will
 grant) and before raising `--max-jobs`.
 
+### Hosts joined by InfiniBand (clusters across hosts)
+
+A user with two or more machines whose HCAs share an InfiniBand fabric
+can run each job's cluster across them: the servers on the peers, the
+clients on this host, over real o2ib.  Such an agent also takes the
+hub's `o2ib` jobs.
+
+- Needs: the same ltvm (with `cluster create --node-host`) on every
+  machine; this user reaching each peer with a key (`ssh -o
+  BatchMode=yes PEER ltvm --version` works) and `sudo -n` on every
+  machine (a VF needs a root QEMU); SR-IOV VFs bound to vfio-pci on
+  each HCA; a subnet manager on the fabric.
+- ```bash
+  test-agent setup --hub https://HUB \
+      --peer cluster1.local=0000:02:00.1,0000:02:00.2 \
+      --vf 0000:02:00.1 --vf 0000:02:00.2
+  ```
+  `--peer HOST=VF[,VF...]` lists the VFs the agent may give that host's
+  server nodes, `--vf` this host's for the clients, `--ib-subnet` the
+  IPoIB addresses (default 10.199.0.0/24).  `setup` prints each peer's
+  ltvm version, or a warning when it cannot reach it.  `--no-peers`
+  turns it off.
+- A VF a stopped VM holds is still taken: give the agent VFs no other
+  VM uses.  A job waits (and goes back to the hub) when its nodes need
+  more free VFs than there are.
+- Ask the user which VFs and hosts the agent may use: other people's
+  VMs on those hosts are not the agent's.
+
 ## Is it working?
 
 `test-agent status` shows:

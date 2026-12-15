@@ -31,6 +31,12 @@ DEFAULTS: dict[str, Any] = {
     "stall_timeout": 2400,
     "max_resumes": 40,
     "keep_clusters": False,
+    # clusters across hosts (ltvm cluster create --node-host): the servers run
+    # on these hosts, the clients here, all joined over InfiniBand through a VF
+    # of each host's HCA; {"host": ["0000:02:00.1", ...]} and this host's VFs
+    "peers": {},
+    "vfs": [],
+    "ib_subnet": "10.199.0.0/24",
     "vm": {"vcpus": 2, "mem_mb": 2560, "mem_mb_zfs": 3584, "disk_size": "1G", "root_size": "12G",
            "create_wait": 3600},
 }

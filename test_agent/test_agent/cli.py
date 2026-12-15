@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import sys
 import time
 from pathlib import Path
@@ -51,6 +52,56 @@ def main() -> None:
     pass
 
 
+_BDF = re.compile(r"^[0-9a-fA-F]{4}:[0-9a-fA-F]{2}:[0-9a-fA-F]{2}\.[0-7]$")
+_HOST = re.compile(r"^(?:[A-Za-z_][A-Za-z0-9_.-]{0,31}@)?[A-Za-z0-9][A-Za-z0-9.-]{0,252}$")
+
+
+def _multi_host_settings(peers, vfs, no_peers, ib_subnet) -> dict:
+    """The peers/vfs/ib_subnet settings setup was given, checked."""
+    if no_peers:
+        if peers or vfs:
+            raise ToolError(ErrorCode.INVALID_INPUT, "--no-peers with --peer or --vf")
+        return {"peers": {}, "vfs": []}
+    out: dict = {}
+    if peers:
+        table: dict[str, list[str]] = {}
+        for item in peers:
+            host, sep, rest = item.partition("=")
+            bdfs = [b.strip().lower() for b in rest.split(",") if b.strip()]
+            if not sep or not _HOST.match(host) or not bdfs or not all(_BDF.match(b) for b in bdfs):
+                raise ToolError(ErrorCode.INVALID_INPUT, f"--peer {item!r}: expected HOST=VF[,VF...], "
+                                                         f"VF a PCI address like 0000:02:00.1")
+            table.setdefault(host, [])
+            table[host] += [b for b in bdfs if b not in table[host]]
+        out["peers"] = table
+    if vfs:
+        bad = [v for v in vfs if not _BDF.match(v)]
+        if bad:
+            raise ToolError(ErrorCode.INVALID_INPUT, f"--vf {bad[0]!r}: not a PCI address like 0000:02:00.1")
+        out["vfs"] = list(dict.fromkeys(v.lower() for v in vfs))
+    if peers and not vfs and not cfgmod.load(need_hub=False).get("vfs"):
+        raise ToolError(ErrorCode.INVALID_INPUT, "--peer needs this host's VFs too (--vf), for the client nodes")
+    if ib_subnet:
+        import ipaddress
+        try:
+            net = ipaddress.ip_network(ib_subnet, strict=True)
+        except ValueError as e:
+            raise ToolError(ErrorCode.INVALID_INPUT, f"--ib-subnet: {e}") from None
+        if net.version != 4 or net.num_addresses < 8:
+            raise ToolError(ErrorCode.INVALID_INPUT, "--ib-subnet: an IPv4 subnet of at least 8 addresses")
+        out["ib_subnet"] = str(net)
+    return out
+
+
+def _peer_ltvm(host: str) -> str:
+    """ltvm's version on a peer, as this user reaches it."""
+    from .util import run
+    r = run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", host, "ltvm --version"], timeout=60)
+    if r.ok and r.out.strip():
+        return r.out.strip().splitlines()[-1]
+    return f"not working: {(r.err or r.out).strip()[-200:]}"
+
+
 @main.command()
 @click.option("--hub", required=True, help="the hub's address, e.g. https://hub.example.org")
 @click.option("--token", envvar="TEST_AGENT_TOKEN",
@@ -67,17 +118,26 @@ def main() -> None:
                                              "(default 20)")
 @click.option("--local-only", is_flag=True, default=None,
               help="only configurations whose ltvm images this host already has")
+@click.option("--peer", "peers", multiple=True, metavar="HOST=VF[,VF...]",
+              help="multi-host clusters: run servers on HOST (an ssh destination with ltvm, reached with "
+                   "your key), each with one of these InfiniBand VFs of its HCA; repeat for more hosts")
+@click.option("--vf", "vfs", multiple=True, metavar="VF",
+              help="multi-host clusters: a VF of this host's HCA for a client node (PCI address); repeat")
+@click.option("--no-peers", is_flag=True, help="drop the multi-host settings: clusters on this host only")
+@click.option("--ib-subnet", help="multi-host clusters: IPv4 subnet for the nodes' IPoIB addresses "
+                                  "(default 10.199.0.0/24)")
 def setup(hub, token, max_jobs, dedicated, reserve_mb, vm_dir, ltvm_path, data_dir, idle_only_minutes, min_free_gb,
-          local_only):
+          local_only, peers, vfs, no_peers, ib_subnet):
     """Save the hub, token and limits; check that ltvm and the token work."""
     from .agent import host_info, ltvm_for
     from .hub import Hub, HubError
     if not token and not cfgmod.load(need_hub=False).get("token"):
         raise ToolError(ErrorCode.AUTH_MISSING, "no token: pass --token or set TEST_AGENT_TOKEN")
+    multi = _multi_host_settings(peers, vfs, no_peers, ib_subnet)
     where = cfgmod.save({"hub": hub.rstrip("/"), "token": token, "max_jobs": max_jobs, "dedicated": dedicated,
                          "reserve_mb": reserve_mb, "vm_dir": vm_dir, "ltvm": ltvm_path, "data_dir": data_dir,
                          "idle_only_minutes": idle_only_minutes, "min_free_gb": min_free_gb,
-                         "foreign": False if local_only else None})
+                         "foreign": False if local_only else None, **multi})
     conf = cfgmod.load(where)
     conf.data_dir.mkdir(parents=True, exist_ok=True)
     info = host_info(conf, ltvm_for(conf))
@@ -91,6 +151,12 @@ def setup(hub, token, max_jobs, dedicated, reserve_mb, vm_dir, ltvm_path, data_d
             raise ToolError(ErrorCode.AUTH_FAILED, f"the hub did not accept the token: {e}") from None
         me, warning = {}, f"could not check the token: {e}; the agent keeps trying once it runs"
     out = {"config": str(where), "hub_host": me.get("host"), "host": info, "settings": conf.as_dict()}
+    peers_seen = {h: _peer_ltvm(h) for h in sorted(conf.get("peers") or {})}
+    if peers_seen:
+        out["peers"] = peers_seen
+        bad = [h for h, v in peers_seen.items() if v.startswith("not working")]
+        if bad:
+            warning = "; ".join(filter(None, [warning, f"ltvm not reachable on {', '.join(bad)}"]))
     if warning:
         out["warning"] = warning
     _emit(out, "setup", next_actions=["test-agent service install", "test-agent status"])

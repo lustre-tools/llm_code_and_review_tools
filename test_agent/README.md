@@ -73,9 +73,26 @@ test-agent service install    run in the background; uninstall, status
 test-agent run [-v]           the agent in the foreground (what the service runs)
 ```
 
+## Hosts joined by InfiniBand
+
+With ltvm's clusters across hosts (`cluster create --node-host`), an agent
+can run each cluster's servers on peer machines and its clients here, all
+joined over InfiniBand through SR-IOV VFs. Such an agent takes the hub's
+`o2ib` jobs too.
+
+```bash
+test-agent setup --hub https://HUB \
+    --peer cluster1.local=0000:02:00.1,0000:02:00.2 --vf 0000:02:00.1 --vf 0000:02:00.2
+```
+
+Every machine needs the same ltvm, `sudo -n` for this user, and VFs bound to
+vfio-pci; this user must reach each peer with an ssh key, and a subnet
+manager must run on the fabric. `--ib-subnet` picks the IPoIB addresses
+(default 10.199.0.0/24); `--no-peers` turns it off.
+
 ## Not yet
 
 - Configurations that need nodes of two architectures (x86_64 servers with
-  aarch64 clients) wait for clusters that span hosts in ltvm
-  (lustre-tools/lustre-test-vms#32).
-- Only TCP: no InfiniBand jobs, which need real hardware set up by hand.
+  aarch64 clients): clusters across hosts join them over InfiniBand only,
+  and an aarch64 host with an HCA is rare; a TCP route between the hosts'
+  VM networks would cover them.

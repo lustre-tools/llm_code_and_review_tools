@@ -52,7 +52,9 @@ def ltvm_for(conf: Config) -> Ltvm:
     tmp = conf.data_dir / "tmp"
     tmp.mkdir(parents=True, exist_ok=True)
     env["TMPDIR"] = str(tmp)
-    return Ltvm(conf.get("ltvm", "ltvm"), env, conf.data_dir, conf.vm)
+    return Ltvm(conf.get("ltvm", "ltvm"), env, conf.data_dir, conf.vm,
+                peers={h: list(v) for h, v in (conf.get("peers") or {}).items()},
+                vfs=list(conf.get("vfs") or []), ib_subnet=conf.get("ib_subnet", "10.199.0.0/24"))
 
 
 def vm_disk_dir(conf: Config, lt: Ltvm) -> Path:
@@ -110,7 +112,19 @@ def room_for(conf: Config, lt: Ltvm, plan: dict, starting: int, provisioning: in
         return "ltvm list failed"
     t = data["totals"]
     topo = plan["topology"]
-    need = (topo["mds_nodes"] + topo["oss_nodes"] + topo["clients"]) * lt.mem_for(plan)
+    here = topo["mds_nodes"] + topo["oss_nodes"] + topo["clients"]
+    if getattr(lt, "multi_host", False):
+        # servers go to the peers (their own ltvm checks their memory); every
+        # node needs a free VF on its host
+        from .cluster import free_vfs
+        free = free_vfs(lt)
+        servers = topo["mds_nodes"] + topo["oss_nodes"]
+        if len(free.get("", [])) < topo["clients"]:
+            return f"InfiniBand: {topo['clients']} VFs needed here, {len(free.get('', []))} free"
+        if sum(len(v) for h, v in free.items() if h) < servers:
+            return f"InfiniBand: {servers} VFs needed on the peers"
+        here = topo["clients"]
+    need = here * lt.mem_for(plan)
     # newer ltvm reports its own budget (host RAM less its reserve); older ones
     # report host RAM, and 10% is kept back
     budget = t["mem_available_mb"] if "mem_budget" in t else t["mem_available_mb"] * 9 // 10
@@ -179,7 +193,8 @@ class Agent:
 
     def caps(self) -> dict:
         commits = {c.job["commit"] for c in self.children.values()}
-        return {"archs": [host_arch()], "networks": ["tcp"], "targets": self.targets,
+        return {"archs": [host_arch()], "networks": ["tcp", "o2ib"] if self.lt.multi_host else ["tcp"],
+                "multi_host": self.lt.multi_host, "targets": self.targets,
                 "foreign": bool(self.conf.get("foreign", True)), "commit": next(iter(commits), None)}
 
     # -- jobs -----------------------------------------------------------------------

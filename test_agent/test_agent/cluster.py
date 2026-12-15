@@ -31,6 +31,8 @@ class Node:
     spec: str = ""
     ip: str = ""
     kernel: str = ""
+    host: str = ""      # ssh destination of the host it runs on; "" for this one
+    vf: str = ""        # PCI address of the InfiniBand VF it gets (multi-host)
 
 
 @dataclass
@@ -40,6 +42,13 @@ class Ltvm:
     env: dict
     state: Path              # locks, cluster-name reservations, caches, build trees
     vm: dict = field(default_factory=dict)   # vcpus, mem_mb, mem_mb_zfs, disk_size, root_size, create_wait
+    peers: dict = field(default_factory=dict)  # multi-host: host -> its VFs
+    vfs: list = field(default_factory=list)    # multi-host: this host's VFs
+    ib_subnet: str = "10.199.0.0/24"
+
+    @property
+    def multi_host(self) -> bool:
+        return bool(self.peers)
 
     def __call__(self, *args: str, timeout: float | None = None, log_to: Path | None = None) -> Result:
         r = run([self.exe, *args], timeout=timeout, env=self.env)
@@ -96,6 +105,13 @@ class Cluster:
                               spec=f"oss:{n}-oss{i + 1}:{t['osts_per_oss']}"))
         for i in range(t["clients"]):
             nodes.append(Node(f"{n}-client{i + 1}", ["client"], p["client_target"], spec=f"client:{n}-client{i + 1}"))
+        if self.lt.multi_host:
+            # servers on the peers in turn, clients here: test-framework runs
+            # on the first client, which the agent reaches directly
+            peers = sorted(self.lt.peers)
+            servers = [x for x in nodes if "client" not in x.roles]
+            for i, node in enumerate(servers):
+                node.host = peers[i % len(peers)]
         return nodes
 
     def by_role(self, role: str) -> list[Node]:
@@ -146,21 +162,34 @@ class Cluster:
                 args += ["--node-target", f"{node.name}={p['client_target']}"]
                 if p.get("client_kernel"):
                     args += ["--node-kernel", f"{node.name}={p['client_kernel']}"]
+        if self.lt.multi_host:
+            reserve_vfs(self.lt, self.name, self.nodes)
+            for node in self.nodes:
+                if node.host:
+                    args += ["--node-host", f"{node.name}={node.host}"]
+                args += ["--node-nic", f"{node.name}=passthrough:{node.vf}"]
+            args += ["--cluster-subnet", self.lt.ib_subnet]
         args += [node.spec for node in self.nodes]
-        log.info("creating cluster %s (%d nodes)", self.name, len(self.nodes))
+        log.info("creating cluster %s (%d nodes%s)", self.name, len(self.nodes),
+                 f", servers on {', '.join(sorted({n.host for n in self.nodes if n.host}))}"
+                 if self.lt.multi_host else "")
         r = self.lt(*args, timeout=vm["create_wait"] + 1800, log_to=self._log("create"))
         if not r.ok:
             raise RuntimeError(f"ltvm cluster create failed: {(r.err or r.out)[-2000:]}")
         self.refresh()
-        self.write_hosts()
+        if not self.lt.multi_host:
+            # across hosts ltvm writes them, with the nodes' InfiniBand addresses
+            self.write_hosts()
         self.install_node_packages()
 
     def install_node_packages(self) -> None:
         cache = self.lt.state / "cache" / "rpms"
         for n in self.nodes:
             for item in NODE_PACKAGES.get(n.target, []):
-                if ssh(n.name, f"command -v {item['command']}", timeout=30).ok:
+                if self.ssh(n, f"command -v {item['command']}", timeout=30).ok:
                     continue
+                if n.host:
+                    raise RuntimeError(f"{n.name} on {n.host} lacks {item['command']}")
                 files = []
                 for url in item["rpms"]:
                     f = cache / url.rsplit("/", 1)[-1]
@@ -268,7 +297,8 @@ class Cluster:
         r = self.lt("cluster", "start", self.name, "--wait", "1800", timeout=3600, log_to=self._log("heal"))
         if r.ok:
             self.refresh()
-            self.write_hosts()
+            if not self.lt.multi_host:
+                self.write_hosts()
             if self.mount():
                 return
         raise RuntimeError("could not bring the cluster back after a failure")
@@ -279,16 +309,25 @@ class Cluster:
         for n in self.nodes:
             v = vms.get(n.name, {})
             n.ip = v.get("ip", n.ip)
-            k = ssh(n.name, "uname -r", timeout=30)
+            k = self.ssh(n, "uname -r", timeout=30)
             n.kernel = k.out.strip() if k.ok else v.get("kver", n.kernel)
+
+    def ssh(self, node: Node, script: str, timeout: float = 120) -> Result:
+        """Run a snippet on a node: directly here, through ltvm on another host."""
+        if not node.host:
+            return ssh(node.name, script, timeout=timeout)
+        return self.lt("vm", "exec", node.name, "--timeout", str(int(timeout)), "--", script,
+                       timeout=timeout + 60)
 
     def destroy(self) -> None:
         r = self.lt("cluster", "destroy", self.name, timeout=900, log_to=self._log("destroy"))
         if not r.ok:
             log.warning("cluster destroy %s: %s", self.name, (r.err or r.out)[-500:])
+        release_vfs(self.lt, self.name)
 
     def describe(self) -> list[dict]:
-        return [{"name": n.name, "roles": n.roles, "ip": n.ip, "kernel": n.kernel, "target": n.target}
+        return [{"name": n.name, "roles": n.roles, "ip": n.ip, "kernel": n.kernel, "target": n.target,
+                 **({"host": n.host} if n.host else {}), **({"vf": n.vf} if n.vf else {})}
                 for n in self.nodes]
 
 
@@ -299,6 +338,64 @@ def missing_container(output: str) -> str | None:
 
 
 TARGET_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$")
+
+
+# -- InfiniBand VFs (multi-host) --------------------------------------------------
+def _vf_dir(lt: Ltvm) -> Path:
+    return lt.state / "vfs"
+
+
+def free_vfs(lt: Ltvm) -> dict[str, list[str]]:
+    """Per host ("" for this one), the VFs no live job holds."""
+    held = set()
+    d = _vf_dir(lt)
+    if d.exists():
+        for slot in d.iterdir():
+            if _alive(slot):
+                held.add(slot.name)
+            else:
+                shutil.rmtree(slot, ignore_errors=True)
+    pools = {"": list(lt.vfs), **{h: list(v) for h, v in lt.peers.items()}}
+    return {h: [vf for vf in vfs if _vf_slot(h, vf) not in held] for h, vfs in pools.items()}
+
+
+def _vf_slot(host: str, vf: str) -> str:
+    return f"{host or 'local'}_{vf}".replace(":", "-").replace("@", "-")
+
+
+def vfs_needed(lt: Ltvm, nodes: list[Node]) -> dict[str, int]:
+    need: dict[str, int] = {}
+    for n in nodes:
+        need[n.host] = need.get(n.host, 0) + 1
+    return need
+
+
+def reserve_vfs(lt: Ltvm, cluster: str, nodes: list[Node]) -> None:
+    """Give every node a VF of its host, held by this process until release_vfs."""
+    with named_lock(lt.state / "locks", "vfs"):
+        free = free_vfs(lt)
+        for n in nodes:
+            pool = free.get(n.host, [])
+            if not pool:
+                raise RuntimeError(f"no free InfiniBand VF on {n.host or 'this host'} for {n.name}")
+            n.vf = pool.pop(0)
+            slot = _vf_dir(lt) / _vf_slot(n.host, n.vf)
+            slot.mkdir(parents=True, exist_ok=True)
+            (slot / "pid").write_text(str(os.getpid()))
+            (slot / "cluster").write_text(cluster)
+
+
+def release_vfs(lt: Ltvm, cluster: str) -> None:
+    d = _vf_dir(lt)
+    if not d.exists():
+        return
+    for slot in d.iterdir():
+        try:
+            mine = (slot / "cluster").read_text() == cluster
+        except OSError:
+            mine = False
+        if mine:
+            shutil.rmtree(slot, ignore_errors=True)
 
 
 # -- cluster names --------------------------------------------------------------

@@ -160,3 +160,98 @@ def test_missing_build_container():
     assert missing_container(out) == "rocky9"
     assert missing_container("error: build container ltvm-build-x;rm not found") is None
     assert missing_container("all good") is None
+
+
+# -- multi-host clusters ------------------------------------------------------------
+def _multi_lt(tmp_path, peers=None, vfs=None):
+    from test_agent.cluster import Ltvm
+    return Ltvm("ltvm", {}, tmp_path, {"vcpus": 2, "mem_mb": 2560, "mem_mb_zfs": 3584, "disk_size": "1G",
+                                       "root_size": "12G", "create_wait": 60},
+                peers=peers if peers is not None else {"c1.example": ["0000:02:00.1", "0000:02:00.2"]},
+                vfs=vfs if vfs is not None else ["0000:03:00.1", "0000:03:00.2"])
+
+
+def test_multi_host_layout_puts_servers_on_peers(tmp_path):
+    from test_agent.cluster import Cluster
+    c = Cluster(_multi_lt(tmp_path), "ta1", PLAN, "a" * 40, tmp_path)
+    nodes = c.layout()
+    assert [(n.name, n.host) for n in nodes] == [("ta1-mds1", "c1.example"), ("ta1-oss1", "c1.example"),
+                                                ("ta1-client1", ""), ("ta1-client2", "")]
+    c.nodes = nodes
+    assert c.test_node.host == ""
+
+
+def test_vfs_are_held_per_cluster_and_given_back(tmp_path):
+    from test_agent.cluster import Cluster, free_vfs, release_vfs, reserve_vfs
+    lt = _multi_lt(tmp_path)
+    nodes = Cluster(lt, "ta1", PLAN, "a" * 40, tmp_path).layout()
+    reserve_vfs(lt, "ta1", nodes)
+    assert {n.name: n.vf for n in nodes} == {"ta1-mds1": "0000:02:00.1", "ta1-oss1": "0000:02:00.2",
+                                             "ta1-client1": "0000:03:00.1", "ta1-client2": "0000:03:00.2"}
+    assert free_vfs(lt) == {"": [], "c1.example": []}
+    with pytest.raises(RuntimeError, match="no free InfiniBand VF"):
+        reserve_vfs(lt, "ta2", Cluster(lt, "ta2", PLAN, "a" * 40, tmp_path).layout())
+    release_vfs(lt, "ta1")
+    assert free_vfs(lt) == {"": ["0000:03:00.1", "0000:03:00.2"], "c1.example": ["0000:02:00.1", "0000:02:00.2"]}
+
+
+def test_vfs_of_a_dead_job_come_back(tmp_path):
+    from test_agent.cluster import Cluster, free_vfs, reserve_vfs
+    lt = _multi_lt(tmp_path)
+    reserve_vfs(lt, "ta1", Cluster(lt, "ta1", PLAN, "a" * 40, tmp_path).layout())
+    for pid in (lt.state / "vfs").glob("*/pid"):
+        pid.write_text("999999999")
+    assert len(free_vfs(lt)[""]) == 2
+
+
+def test_multi_host_create_passes_placement_to_ltvm(tmp_path):
+    from test_agent.cluster import Cluster
+    lt = _multi_lt(tmp_path)
+    seen = []
+
+    class R:
+        ok, out, err, rc = True, "", "", 0
+
+    def fake(*args, **kw):
+        seen.append(list(args))
+        return R()
+
+    lt.__class__ = type("L", (lt.__class__,), {"__call__": lambda self, *a, **k: fake(*a, **k)})
+    c = Cluster(lt, "ta1", PLAN, "a" * 40, tmp_path)
+    c.refresh = lambda: None
+    c.install_node_packages = lambda: None
+    c.write_hosts = lambda: pytest.fail("ltvm writes /etc/hosts across hosts")
+    c.create()
+    args = seen[0]
+    assert "--node-host" in args and "ta1-mds1=c1.example" in args
+    assert "ta1-client1=passthrough:0000:03:00.1" in args
+    assert args[args.index("--cluster-subnet") + 1] == "10.199.0.0/24"
+    assert not any(a.startswith("ta1-client1=c1") for a in args)
+
+
+def test_room_counts_vfs_for_multi_host(tmp_path):
+    from test_agent.agent import room_for
+    conf = cfgmod.Config(cfgmod._merge(cfgmod.DEFAULTS, {"data_dir": str(tmp_path), "vm_dir": str(tmp_path),
+                                                         "min_free_gb": 0}), tmp_path / "c.json")
+    lt = _multi_lt(tmp_path, vfs=["0000:03:00.1"])
+    lt.totals = lambda: {"totals": {"mem_available_mb": 64000, "mem_used_mb": 0, "mem_budget": 1}}
+    assert "VFs needed here" in room_for(conf, lt, PLAN, 0, 0)
+    lt.vfs = ["0000:03:00.1", "0000:03:00.2"]
+    assert room_for(conf, lt, PLAN, 0, 0) is None
+
+
+def test_setup_multi_host_settings(tmp_path, monkeypatch):
+    from llm_tool_common.errors import ToolError
+
+    from test_agent.cli import _multi_host_settings
+    monkeypatch.setenv("TEST_AGENT_CONFIG", str(tmp_path / "c.json"))
+    got = _multi_host_settings(("c1.example=0000:02:00.1,0000:02:00.2",), ("0000:03:00.1",), False, "10.9.0.0/24")
+    assert got == {"peers": {"c1.example": ["0000:02:00.1", "0000:02:00.2"]}, "vfs": ["0000:03:00.1"],
+                   "ib_subnet": "10.9.0.0/24"}
+    assert _multi_host_settings((), (), True, None) == {"peers": {}, "vfs": []}
+    for bad in [(("c1=nope",), ("0000:03:00.1",)), (("-oProxyCommand=x=0000:02:00.1",), ("0000:03:00.1",)),
+                (("c1=0000:02:00.1",), ()), ((), ("02:00.1",))]:
+        with pytest.raises(ToolError):
+            _multi_host_settings(bad[0], bad[1], False, None)
+    with pytest.raises(ToolError):
+        _multi_host_settings((), (), False, "fd00::/64")
