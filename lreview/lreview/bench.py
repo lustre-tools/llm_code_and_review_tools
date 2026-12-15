@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Optional
 
 from .gerrit import LocalChange, change_ref
-from .telemetry import parse_log
+from .telemetry import parse_review
 from .validate import marker
 
 CASES_PATH = Path(__file__).resolve().parent / "benchmark" / "cases.json"
@@ -407,7 +407,7 @@ def score(label_dir: Path, cases: list, judge: bool = False,
                    "bugs": {}}
             if log is not None:
                 row["leaked"] = leaked(log, case)
-                summary = parse_log(log).summary()
+                summary = parse_review(log).summary()
                 wall = summary["wall_s"]
                 saved = log.with_suffix(".telemetry.json")
                 if not wall and saved.exists():

@@ -174,8 +174,8 @@ class AgentSpec:
         extra_tools: tuple = (),
         agents: Optional[str] = None,
     ) -> list[str]:
-        # resume: a session to continue (claude forks it; cursor
-        # continues the chat itself). settings: claude's per-run
+        # resume: a session to continue (claude forks it; cursor and
+        # codex continue it in place). settings: claude's per-run
         # settings (hooks). Other agents ignore both.  lean: see
         # LEAN_CLAUDE_ARGS.
         # allowed_tools, claude: run with --permission-mode dontAsk and
@@ -250,7 +250,8 @@ class AgentSpec:
             # runner reads for the token total.
             # Never fast mode: it bills reviews at a premium for speed a
             # background review does not need, whatever config.toml says.
-            cmd = ["codex", "exec", "--json",
+            cmd = ["codex", "exec", *(["resume"] if resume else []),
+                   "--json",
                    "--dangerously-bypass-approvals-and-sandbox",
                    "--disable", "fast_mode",
                    *CODEX_SOURCE_ARGS, *checkout_skill_args(worktree)]
@@ -262,7 +263,8 @@ class AgentSpec:
                 cmd += LEAN_CODEX_ARGS
             # "-" reads the prompt from stdin: a preloaded one is past
             # what one command-line argument may hold.
-            return cmd + extra_args + ["-" if prompt_on_stdin else prompt_text]
+            return (cmd + extra_args + ([resume] if resume else [])
+                    + ["-" if prompt_on_stdin else prompt_text])
         if self.name == "agy":
             # Preloaded prompts use --input-format stream-json on stdin to
             # avoid argv limits. agy has no flag to ignore worktree rules;

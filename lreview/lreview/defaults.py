@@ -23,10 +23,15 @@ DEFAULT_LEAN = True
 DEFAULT_PRELOAD = True
 DEFAULT_BACKPORT = True
 
-# Agents whose full-mode reviews run the lenses unless --no-lenses.
-# Measured on claude only so far; codex, agy and the rest still need
-# their own bench runs.
-DEFAULT_LENS_AGENTS = ("claude",)
+# Agents whose full-mode reviews stay ordinary unless --lenses.  On the
+# cursor bench (grok-4.6, hard set, 2 reps) lenses found no more known
+# bugs than a second ordinary run, at 3.5x to 5x the cost.
+NO_DEFAULT_LENS_AGENTS = ("cursor",)
+
+# agy lens reviews unless --effort or --lens-model: neon at high with
+# lenses on the review's model took 28 minutes on a 16-line commit.
+AGY_LENS_EFFORT = "medium"
+AGY_LENS_MODEL = "flash"
 
 # Placeholder <model> is replaced with the model that ran the review.
 DEFAULT_PREFIX = "[AI review - <model>]"

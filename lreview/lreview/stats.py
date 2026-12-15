@@ -11,7 +11,7 @@ import statistics
 from collections import defaultdict
 from pathlib import Path
 
-from .telemetry import parse_log
+from .telemetry import parse_review
 
 
 def _load(path: Path):
@@ -20,7 +20,7 @@ def _load(path: Path):
     if path.name.endswith(".telemetry.json"):
         data = json.loads(path.read_text())
         return data, data
-    tel = parse_log(path)
+    tel = parse_review(path)
     return tel.summary(), tel.to_json()
 
 
