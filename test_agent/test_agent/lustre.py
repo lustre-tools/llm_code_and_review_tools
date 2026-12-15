@@ -69,16 +69,24 @@ def build_tree(clone: Path, trees: Path, name: str, commit: str) -> Path:
 
 
 # -- subtests ------------------------------------------------------------------
-def list_tests(tree: Path, suite: str) -> list[Test]:
+def list_tests(tree: Path, suite: str, commit: str | None = None) -> list[Test]:
     """Every subtest a suite registers with run_test, in order.
 
+    With *commit*, the script is read from that commit in the repository
+    (the agent's clone has no checkout); otherwise from the working tree.
     A suite that registers none (racer, runtests, ...) is one pseudo-test
     "all" covering the whole script.
     """
-    path = tree / "lustre" / "tests" / f"{suite}.sh"
-    if not path.exists():
-        return []
-    text = path.read_text(errors="replace")
+    if commit:
+        r = run(["git", "-C", str(tree), "show", f"{commit}:lustre/tests/{suite}.sh"], timeout=60)
+        if not r.ok:
+            return []
+        text = r.out
+    else:
+        path = tree / "lustre" / "tests" / f"{suite}.sh"
+        if not path.exists():
+            return []
+        text = path.read_text(errors="replace")
     tests, seen = [], set()
     for m in RUN_TEST.finditer(text):
         tid, desc = m.group(1), m.group(2)

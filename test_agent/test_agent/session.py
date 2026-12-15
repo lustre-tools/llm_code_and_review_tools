@@ -108,7 +108,7 @@ class Session:
 
     # -- one suite, as autotest runs it --------------------------------------------
     def run_suite(self, suite: str) -> None:
-        every = lustre.list_tests(self.clone, suite)
+        every = lustre.list_tests(self.clone, suite, self.job["commit"])
         tests = lustre.shard(every, self.job["shard"])
         if not tests:
             if not self.job["shard"]:
