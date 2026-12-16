@@ -69,6 +69,9 @@ GET_ATTEMPTS = 4
 # The suite run count of test-history is best effort: one attempt for
 # each read, a read limit shorter than the client's, and few pages.
 COUNT_READ_TIMEOUT = 30.0
+# The list of a build's sessions is best effort: each session can
+# still be read alone.
+BUILD_LIST_READ_TIMEOUT = 10.0
 SUITE_COUNT_PAGES = 3
 RETRY_STATUSES = (502, 503, 504)
 RETRY_EXCEPTIONS = (
@@ -452,7 +455,8 @@ class MalooClient:
         """The sessions of the build that ran session, by id, in one read.
 
         Empty when the session names no build or the read fails; the
-        caller then reads each session on its own.  Filter by
+        caller then reads each session on its own.  So the read is best
+        effort: one attempt and BUILD_LIST_READ_TIMEOUT.  Filter by
         trigger_job and trigger_build only: the API ignores review_no
         and answers it with the whole table.
         """
@@ -462,7 +466,8 @@ class MalooClient:
             return {}
         try:
             rows = self._get(
-                "test_sessions", {"trigger_job": job, "trigger_build": build}
+                "test_sessions", {"trigger_job": job, "trigger_build": build},
+                attempts=1, read_timeout=BUILD_LIST_READ_TIMEOUT,
             )
         except (requests.RequestException, ValueError):
             return {}

@@ -404,6 +404,24 @@ class TestFindSessionsByBuild:
         assert self.find(client, api, ["s1", "s2"]) == sessions
         assert api.by_id() == ["s1", "s2"]
 
+    def test_a_failed_list_read_costs_one_request(self, client):
+        """The list read is best effort: no retry, a short timeout."""
+        def get(url, params=None, timeout=None):
+            if "id" in params:
+                return _mock_response(json_data=[_session(params["id"])])
+            raise requests.ConnectionError("dropped")
+
+        client.session.get.side_effect = get
+        client._get_paginated = MagicMock(
+            return_value=[{"test_session_id": i} for i in ("s1", "s2")])
+        with patch("maloo_tool.client.time.sleep"):
+            found = client.find_sessions_by_commit("d" * 40)
+        assert [s["id"] for s in found] == ["s1", "s2"]
+        lists = [c for c in client.session.get.call_args_list
+                 if "id" not in c.kwargs["params"]]
+        assert len(lists) == 1
+        assert lists[0].kwargs["timeout"][1] <= 10
+
     def test_two_builds_read_two_lists(self, client):
         sessions = [_session("s1", 10), _session("s2", 10),
                     _session("s3", 11), _session("s4", 11)]
