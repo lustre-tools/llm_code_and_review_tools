@@ -426,6 +426,7 @@ class MalooClient:
         }
         wanted = sorted(session_ids - {""})
         found: dict[str, dict[str, Any]] = {}
+        builds_read: set[tuple[Any, Any]] = set()
         for sid in wanted:
             if sid in found:
                 continue
@@ -434,7 +435,12 @@ class MalooClient:
                 continue
             found[sid] = s
             # A review build runs 70 to 80 sessions: one list read of the
-            # build saves a read for each of them.
+            # build saves a read for each of them.  Each build is listed
+            # once, also when its list failed or missed a session.
+            build = (s.get("trigger_job"), s.get("trigger_build"))
+            if build in builds_read:
+                continue
+            builds_read.add(build)
             for other_id, other in self._sessions_of_build(s).items():
                 if other_id in session_ids:
                     found.setdefault(other_id, other)

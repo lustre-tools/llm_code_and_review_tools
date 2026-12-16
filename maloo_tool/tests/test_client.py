@@ -357,6 +357,9 @@ class FakeSessionApi:
     def by_id(self):
         return [c["id"] for c in self.calls if "id" in c]
 
+    def list_reads(self):
+        return sum("id" not in c for c in self.calls)
+
 
 class TestFindSessionsByBuild:
     """The sessions of a commit come from the build's session list, read
@@ -384,6 +387,7 @@ class TestFindSessionsByBuild:
         api = FakeSessionApi(sessions, listed=["s1", "s2"])
         assert self.find(client, api, ["s1", "s2", "s3"]) == sessions
         assert api.by_id() == ["s1", "s3"]
+        assert api.list_reads() == 1
 
     def test_a_failed_list_read_falls_back(self, client):
         sessions = [_session(f"s{i}") for i in range(1, 4)]
@@ -391,6 +395,7 @@ class TestFindSessionsByBuild:
                              list_error=requests.ConnectionError("x"))
         assert self.find(client, api, ["s1", "s2", "s3"]) == sessions
         assert api.by_id() == ["s1", "s2", "s3"]
+        assert api.list_reads() == 1
 
     def test_a_session_without_a_build_is_read_alone(self, client):
         sessions = [{"id": "s1"}, {"id": "s2"}]
@@ -405,7 +410,7 @@ class TestFindSessionsByBuild:
         api = FakeSessionApi(sessions)
         assert self.find(client, api, ["s1", "s2", "s3", "s4"]) == sessions
         assert api.by_id() == ["s1", "s3"]
-        assert len(api.calls) == 4
+        assert api.list_reads() == 2
 
 
 # ---------------------------------------------------------------------------
