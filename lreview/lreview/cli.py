@@ -1719,7 +1719,7 @@ def build_parser() -> argparse.ArgumentParser:
             "                   see 'lreview models --agent cursor'\n"
             f"                   agy: {AGY_DEFAULT_MODEL} (default), ... —\n"
             "                   see 'lreview models --agent agy'\n"
-            "  --effort LEVEL   low..max, ultra (codex, per model)\n"
+            "  --effort LEVEL   low..max, ultra, persistent (codex, per model)\n"
             "  --post           post findings when the batch finishes\n"
             "  --prefix TEXT    posted-message prefix; <model> placeholder\n"
             f"                   (default: '{DEFAULT_PREFIX}')\n"
@@ -1893,7 +1893,7 @@ def build_parser() -> argparse.ArgumentParser:
              "default: $LREVIEW_EFFORT, else high for claude (whatever the "
              "user's settings say), else the agent's own. Ignored for "
              "gemini/opencode/cursor (cursor model slugs carry the "
-             "effort). The ladder is per model — 'ultra' is "
+             "effort). The ladder is per model. 'ultra' and 'persistent' are "
              "codex-only, and gpt-5.5 / gpt-5.3-codex-spark stop at "
              "xhigh; see 'lreview models'")
     _add_lens_options(run_p)

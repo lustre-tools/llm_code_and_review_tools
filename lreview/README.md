@@ -174,7 +174,7 @@ it a review.) Select the backend with
 
 ### Codex models and effort
 
-`--agent codex` reaches the GPT-6.2, GPT-6.1, GPT-6 and GPT-5.6 families.
+`--agent codex` supports GPT-6.3 Astra and earlier models.
 Reviews default to **gpt-6.2-sol**. Use `--model` or `$LREVIEW_MODEL` to
 select a model by its slug or alias.
 
@@ -188,7 +188,8 @@ runs. It missed `skip-ipv6-uninit` each time.
 | Model | Alias | Effort ladder |
 |---|---|---|
 | `gpt-6.2-sol` (default) | `sol`, `sol6.2`, `gpt-6.2` | low … max, **ultra** |
-| `gpt-6.2-astra` | `astra`, `astra6.2` | low … max, **ultra** |
+| `gpt-6.3-astra` | `astra`, `astra6.3`, `gpt-6.3` | low … max, **ultra**, **persistent** |
+| `gpt-6.2-astra` | `astra6.2` | low … max, **ultra** |
 | `gpt-6.1-sol` | `sol6.1`, `gpt-6.1` | low … max, **ultra** |
 | `gpt-6-sol` | `sol6` | low … max, **ultra** |
 | `gpt-6-astra` | `gpt-6` | low … max, **ultra** |
@@ -199,11 +200,9 @@ runs. It missed `skip-ipv6-uninit` each time.
 | `gpt-5.3-codex-spark` | `spark` | low … xhigh |
 
 `--effort` maps to codex's `-c model_reasoning_effort=...`. The ladder
-is **per model** — `ultra` is codex-only and not every model has it,
-and the two older models stop at `xhigh` — so lreview checks the
-model/effort pair up front rather than letting codex fail a few
-seconds into a run that has already fetched the change and built a
-worktree:
+is **per model**. Only GPT-6.3 Astra supports `persistent`. Some models
+stop at `max` or `xhigh`. lreview checks the model and effort before
+fetching the change or building a worktree.
 
 ```bash
 lreview models                        # the table above, plus claude's
@@ -1185,7 +1184,7 @@ opencode's `--model` wants the `provider/model` form.
 | `--agent NAME` | `claude` (or `$LREVIEW_AGENT`) | Agent backend: claude, codex, cursor, agy (verified), auggie, gemini, opencode |
 | `--fallback-agent NAME` | none (or `$LREVIEW_FALLBACK_AGENT`) | Review once more with this agent, at its default model, when the provider's safety classifier refuses a review; summary.json records `fallback_from` |
 | `--model NAME` | `$LREVIEW_MODEL`, else the backend's default (marked in `lreview models`); auggie, gemini and opencode use their CLI's own | Model for the review runs. See `lreview models`, `lreview models --agent agy`, `auggie model list --json` or `agent --list-models`. |
-| `--effort LEVEL` | `high` for claude, else the agent's own (or `$LREVIEW_EFFORT`) | Reasoning effort: low/medium/high/xhigh/max, plus `ultra` on the codex models that have it — claude/agy (`--effort`), codex (`-c model_reasoning_effort=...`) or auggie (`--thinking`); ignored for gemini/opencode/cursor (a cursor model slug carries its effort). Known model ladders are checked before the run; agy and Auggie validate per-model effort support |
+| `--effort LEVEL` | `high` for claude, else the agent's own (or `$LREVIEW_EFFORT`) | Reasoning effort: low/medium/high/xhigh/max, plus `ultra` and `persistent` on supported codex models. Uses claude/agy (`--effort`), codex (`-c model_reasoning_effort=...`) or auggie (`--thinking`); ignored for gemini/opencode/cursor (a cursor model slug carries its effort). Known model ladders are checked before the run; agy and Auggie validate per-model effort support |
 | `--conflicts` / `--no-conflicts` | on (`$LREVIEW_CONFLICTS=0` for off) | Beside each Gerrit review, `gerrit conflicts` on the change and a "Landing conflicts" report in the message; see "Landing conflicts" |
 | `--lenses` / `--no-lenses` | on in full mode, off for light and `--github` (`$LREVIEW_LENSES=0` for off) | Five lenses feed the reviewer: subagents on claude and agy, run by lreview for the other agents; see "Lens reviews" |
 | `--lens-model M` | the review's model | Model for the lenses |
