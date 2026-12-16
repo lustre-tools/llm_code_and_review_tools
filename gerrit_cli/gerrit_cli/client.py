@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any, Optional
 from urllib.parse import quote, urlsplit
 
+import requests
 from llm_tool_common.config import load_env_files
 from pygerrit2 import (  # type: ignore[import-untyped]
     Anonymous,
@@ -113,18 +114,31 @@ def _origin(url: str) -> tuple[str, str, int] | None:
     A URL with user info, a bad port, no host or a scheme other than
     http(s) has none, so it matches no configured server.
     """
-    parts = urlsplit(url)
-    scheme = parts.scheme.lower()
-    if scheme not in ("http", "https") or "@" in parts.netloc:
-        return None
     try:
+        parts = urlsplit(url)
         port = parts.port
     except ValueError:
         return None
-    if not parts.hostname:
+    scheme = parts.scheme.lower()
+    if (scheme not in ("http", "https") or "@" in parts.netloc
+            or not parts.hostname):
         return None
     return scheme, parts.hostname.lower(), port or (
         443 if scheme == "https" else 80)
+
+
+def _host(url: str) -> str:
+    """The host name of url, for a message: never the user info."""
+    origin = _origin(url)
+    return origin[1] if origin else "an unclear server"
+
+
+def _held_back_hint(url: str) -> str:
+    """Why a request to url went without GERRIT_USER and GERRIT_PASS."""
+    configured = os.environ.get("GERRIT_URL") or DEFAULT_CREDENTIAL_URL
+    return (f"The login in GERRIT_USER and GERRIT_PASS is for "
+            f"{_host(configured)}, so the client does not send it to "
+            f"{_host(url)}; see 'A second server' in the gerrit-cli README.")
 
 
 def is_credential_server(url: str) -> bool:
@@ -163,12 +177,25 @@ class _ReadOnlyRestAPI(GerritRestAPI):
     refusing here covers them all, including ones added later.
     """
 
+    # Set when the env login exists but is for another server.
+    held_back: str | None = None
+
     def _refuse(self, *_args: Any, **_kwargs: Any) -> Any:
         raise GerritAuthRequired(
             "Gerrit credentials are required to change anything -- reply, "
             "vote, push, abandon, reviewers. Reading works without them. "
-            + CREDENTIAL_HINT
+            + (self.held_back or CREDENTIAL_HINT)
         )
+
+    def get(self, *args: Any, **kwargs: Any) -> Any:
+        try:
+            return super().get(*args, **kwargs)
+        except requests.HTTPError as exc:
+            status = getattr(exc.response, "status_code", None)
+            if (self.held_back and status in (401, 403, 404)
+                    and self.held_back not in str(exc)):
+                exc.args = (f"{exc} {self.held_back}",) + exc.args[1:]
+            raise
 
     post = _refuse
     put = _refuse
@@ -227,9 +254,14 @@ class GerritCommentsClient:
                 url=self.url, auth=HTTPBasicAuth(self.username, self.password)
             )
         else:
-            # Anonymous() rather than auth=None: None makes pygerrit2 fall
-            # back to ~/.netrc and adopt an identity nobody asked for.
+            # Anonymous() rather than auth=None: None makes pygerrit2 take
+            # a ~/.netrc login as the client's own.  requests still adds
+            # a ~/.netrc entry for the request's host, the user's own
+            # setting for that host.
             self.rest = _ReadOnlyRestAPI(url=self.url, auth=Anonymous())
+            if (not own and os.environ.get("GERRIT_USER")
+                    and os.environ.get("GERRIT_PASS")):
+                self.rest.held_back = _held_back_hint(self.url)
         self.rest.kwargs["timeout"] = 60
         # The drafts mode gate rewrites review posts into drafts.
         self.rest = wrap_rest(self.rest)
