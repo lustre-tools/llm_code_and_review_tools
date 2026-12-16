@@ -478,9 +478,9 @@ class TestDefault:
     @pytest.mark.parametrize("command", [("run", "1"), ("bench", "run")])
     def test_codex_lens_alias_expands_like_the_review_model(self, command):
         from lreview.models import codex_model
-        args = self._args(*command, "--agent", "codex", "--model", "sol",
-                          "--lens-model", "astra")
-        assert args.lens_model == codex_model("astra").slug
+        args = self._args(*command, "--agent", "codex", "--model", "astra",
+                          "--lens-model", "sol")
+        assert args.lens_model == codex_model("sol").slug
 
     def test_lens_model_preserves_unknown_and_other_agent_names(self):
         for agent, name in (("codex", "custom-model"), ("claude", "astra")):

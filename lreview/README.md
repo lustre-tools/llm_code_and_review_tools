@@ -452,8 +452,8 @@ and found no more. `docs/lens-review-evaluation.md` has the measurements and
 
   The lenses inherit the reviewer's model unless you set `--lens-model`.
   With `--agent codex`, lreview expands aliases for both model options.
-  For example, `--model sol --lens-model astra` runs the reviewer on Sol
-  and the five lenses on Astra.
+  For example, `--model astra --lens-model sol` runs the reviewer on Astra
+  and the five lenses on Sol.
 
   `--lens-effort` defaults to `medium` on codex and the agent's own
   effort elsewhere. The lenses get at most half the review's `--timeout`; one
