@@ -22,6 +22,11 @@ export GERRIT_USER="your-username"
 export GERRIT_PASS="your-http-password"
 ```
 
+`GERRIT_USER` and `GERRIT_PASS` go only to the server in `GERRIT_URL`:
+the same scheme, host and port. Without `GERRIT_URL`, that server is
+`https://review.whamcloud.com`. A URL on any other server, such as one in
+a command argument or a commit message, is read without a login.
+
 If `gerrit-cli` is not found after install, add `$HOME/.local/bin` to PATH.
 
 `gerrit check` checks authentication using only `GET /accounts/self` (10-second

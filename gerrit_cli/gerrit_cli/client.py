@@ -5,7 +5,7 @@ import os
 import re
 from pathlib import Path
 from typing import Any, Optional
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 from llm_tool_common.config import load_env_files
 from pygerrit2 import (  # type: ignore[import-untyped]
@@ -101,6 +101,44 @@ CREDENTIAL_HINT = (
 )
 
 
+# The server that GERRIT_USER and GERRIT_PASS are for when GERRIT_URL is
+# not set: the default of the maloo, pw and release-priority tools, which
+# read the same credentials.
+DEFAULT_CREDENTIAL_URL = "https://review.whamcloud.com"
+
+
+def _origin(url: str) -> tuple[str, str, int] | None:
+    """The scheme, host and port of url, or None if url has no clear one.
+
+    A URL with user info, a bad port, no host or a scheme other than
+    http(s) has none, so it matches no configured server.
+    """
+    parts = urlsplit(url)
+    scheme = parts.scheme.lower()
+    if scheme not in ("http", "https") or "@" in parts.netloc:
+        return None
+    try:
+        port = parts.port
+    except ValueError:
+        return None
+    if not parts.hostname:
+        return None
+    return scheme, parts.hostname.lower(), port or (
+        443 if scheme == "https" else 80)
+
+
+def is_credential_server(url: str) -> bool:
+    """True if url is on the server that GERRIT_USER and GERRIT_PASS are for.
+
+    That is the origin of GERRIT_URL, else of DEFAULT_CREDENTIAL_URL.
+    A URL can come from text of other people, such as a commit message,
+    so the env credential goes to no other server.
+    """
+    origin = _origin(url)
+    configured = os.environ.get("GERRIT_URL") or DEFAULT_CREDENTIAL_URL
+    return origin is not None and origin == _origin(configured)
+
+
 class GerritConfigError(Exception):
     """Raised when Gerrit configuration is missing."""
     pass
@@ -151,8 +189,10 @@ class GerritCommentsClient:
 
         Args:
             url: Gerrit server URL. Defaults to GERRIT_URL env var.
-            username: Gerrit username. Defaults to GERRIT_USER env var.
-            password: Gerrit HTTP password. Defaults to GERRIT_PASS env var.
+            username: Gerrit username. Defaults to GERRIT_USER env var,
+                if url is on the server it is for (is_credential_server).
+            password: Gerrit HTTP password. Defaults to GERRIT_PASS env
+                var, on the same condition.
 
         Raises:
             GerritConfigError: If required credentials are not configured.
@@ -160,8 +200,12 @@ class GerritCommentsClient:
         if ENV_FILE_ERROR:
             raise GerritConfigError(ENV_FILE_ERROR)
         self.url = url or os.environ.get("GERRIT_URL")
-        self.username = username or os.environ.get("GERRIT_USER")
-        self.password = password or os.environ.get("GERRIT_PASS")
+        # Another server reads anonymously.
+        own = bool(self.url) and is_credential_server(self.url)
+        self.username = username or (
+            os.environ.get("GERRIT_USER") if own else None)
+        self.password = password or (
+            os.environ.get("GERRIT_PASS") if own else None)
         # An account chosen for this client, by argument or by --user, is
         # the one its SSH fallbacks act as too.
         self._chosen_user = username or (
