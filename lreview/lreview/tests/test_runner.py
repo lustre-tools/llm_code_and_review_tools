@@ -2281,7 +2281,14 @@ STUB_LENS_AGENT = """#!/bin/bash
 for last; do :; done
 # codex reads a "-" prompt from stdin, cursor one it was not given.
 case "$last" in -*) prompt=$(cat);; *) prompt=$last;; esac
-if [ -n "$STUB_ARGS_LOG" ]; then printf '%s\\n' "$@" -- >> "$STUB_ARGS_LOG"; fi
+if [ -n "$STUB_ARGS_LOG" ]; then
+    # Parallel lenses share this log. Keep each argument list and its
+    # terminating -- together so _invocations can separate the runs.
+    {
+        flock -x 1 || exit 1
+        printf '%s\\n' "$@" --
+    } >> "$STUB_ARGS_LOG"
+fi
 case " $* " in *" resume "*|*" --resume "*) resumed=1;; esac
 usage() {
     echo '{"type":"turn.completed","usage":{"input_tokens":'$1',"output_tokens":'$2'}}'
