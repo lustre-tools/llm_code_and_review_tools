@@ -66,8 +66,10 @@ class TestRecord:
         telemetry.record("maloo", None, False)
         assert counters()["maloo"]["commands"] == {"invalid": {"ok": 0, "fail": 1}}
 
-    def test_agent_variable_makes_the_caller_an_agent(self, monkeypatch):
-        monkeypatch.setenv("CLAUDECODE", "1")
+    @pytest.mark.parametrize("name", [
+        "CLAUDECODE", "CODEX_THREAD_ID", "ANTIGRAVITY_AGENT"])
+    def test_agent_variable_makes_the_caller_an_agent(self, monkeypatch, name):
+        monkeypatch.setenv(name, "1")
         telemetry.record("jenkins", "build", True)
         assert counters()["jenkins"]["callers"] == {"agent": 1}
 

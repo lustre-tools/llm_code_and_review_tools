@@ -371,9 +371,19 @@ violates them cannot be pushed:
   a comma, a colon, parentheses or a new sentence instead.
 - The signoff section must be contiguous: no blank lines between
   trailers.
-- **Never `Co-Authored-By:`**: the hook rejects it. Credit an agent with
-  `Assisted-by: ClaudeCode:<model-id>` instead, with the id of the model
-  actually running.
+- **Never `Co-Authored-By:`**: the hook rejects it. Credit the agent
+  with `Assisted-by: <agent>:<model-id>` instead: the agent that is
+  actually running, with no spaces in its name, and the exact id of the
+  model it runs, as the API reports it. For example `ClaudeCode`
+  (`Assisted-by: ClaudeCode:claude-opus-5-5`), `Codex`
+  (`Assisted-by: Codex:gpt-6.1-sol`) and `Antigravity`
+  (`Assisted-by: Antigravity:gemini-4-neon`). Antigravity reports the
+  model as `gemini-4-neon-high` or by the display name
+  `Gemini 4 Neon (High)`. Write `gemini-4-neon`: never a name with
+  spaces, and never the effort, which is a setting, not the model.
+  Specialised tools used may follow, space separated
+  (`... ltvm llm_code_and_review_tools`). Ordinary ones (git, gcc,
+  make) do not.
 - Accepted trailers: `Assisted-by`, `Build-Parameters`, `Change-Id`,
   `CoverityID`, `Fixes`, `Linux-commit`, `Lustre-change`,
   `Lustre-commit`, `Signed-off-by`, `Test-Parameters`, plus the

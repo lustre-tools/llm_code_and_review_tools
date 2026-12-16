@@ -92,9 +92,10 @@ COMMANDS = frozenset({
     "lreview",
 })
 # Set by AI coding agents in the environment of the commands they run:
-# AI_AGENT is a cross-vendor convention, the rest are Claude Code, Codex
-# and Gemini CLI.  Only their presence is read.
-AGENT_ENV_VARS = ("AI_AGENT", "CLAUDECODE", "CODEX_THREAD_ID", "CODEX_CI", "GEMINI_CLI")
+# AI_AGENT is a cross-vendor convention, the rest are Claude Code, Codex,
+# Gemini CLI and Antigravity (agy).  Only their presence is read.
+AGENT_ENV_VARS = ("AI_AGENT", "CLAUDECODE", "CODEX_THREAD_ID", "CODEX_CI",
+                  "GEMINI_CLI", "ANTIGRAVITY_AGENT")
 CALLERS = ("human", "agent", "script")
 # Every key is a registered command name already; this is a backstop
 # against a bug, not against a user.
