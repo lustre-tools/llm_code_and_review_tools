@@ -383,18 +383,31 @@ Nothing goes to stdout/stderr. `llm-tools-timing summary|slowest|endpoints`
 reads it. Use it to tell server latency from the tool's own cost before
 changing a command. Implementation: `llm_tool_common/timing.py`.
 
-## Versioning
+## Commit messages and releases
 
-All tools share one version, `X.Y.0` in every `pyproject.toml`. Never
-change it in a normal commit or PR; a test fails if the files differ.
-What identifies a build is the checkout: `--version` shows
-`0.6.25_g445db69`, the 25th commit after the bump to 0.6.0, at commit
-`445db69`. Telemetry sends `0.6.25`, counting only commits on
-`origin/main`.
+**Only the tag workflow releases packages.** In ordinary commits and PRs,
+leave existing `[project].version` values and `CHANGELOG.md` files alone.
+Use disposable checkouts to test release preparation. Only create a
+release or push a tag when the user explicitly requests it. A maintainer pushes
+`release/X.Y.Z` on `main`. CI creates the final `vX.Y.Z` tag. The bundle
+number is independent of every tool's version.
 
-```bash
-make bump VERSION=0.7.0   # about monthly, on an up-to-date main; commits
-```
+When writing commits or squash titles, describe the user-visible change
+in the subject. CI copies it into each affected package's changelog.
+
+* `fix(jira): handle empty search results` raises the patch version.
+* `feat(gerrit): filter changes by reviewer` raises the minor version.
+* `feat(lreview)!: remove a deprecated flag` raises the major version.
+  Add a `BREAKING CHANGE:` footer explaining how to migrate.
+
+Paths determine the affected tools. Split unrelated changes into separate
+commits so a breaking change in one tool does not raise another's major
+version. Unmarked changes default to patch. Keep the markers when squashing.
+
+The first release restores the last individual versions from before the
+shared `0.6.0` and writes the initial changelogs without an increment.
+Use `make release-preview VERSION=1.0.0` for a read-only preview of HEAD.
+See [RELEASING.md](RELEASING.md).
 
 The installed-tool check in `install.sh` does not see a change of
 `[tool.setuptools]`: after one, run `install.sh --reinstall`.

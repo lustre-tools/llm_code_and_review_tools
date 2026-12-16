@@ -12,7 +12,7 @@ def get_tool_description() -> ToolDescription:
     """Return the complete JIRA tool API description."""
     return ToolDescription(
         name="jira",
-        version=repo_version(),
+        version=repo_version("jira"),
         description="JIRA CLI tool for LLM agents. Provides issue tracking operations with structured JSON output.",
         env_vars=[
             {"name": "JIRA_SERVER", "description": "JIRA server URL", "required": "true"},

@@ -67,6 +67,20 @@ Details: [lreview/README.md](lreview/README.md).
 - **patch_shepherd** -- automated patch series monitoring
   (`gerrit watch`). Not yet suitable for general use.
 
+## Releases
+
+Each package has its own version and `CHANGELOG.md`. A GitHub release
+groups the tools at one commit and includes all wheels, a
+`versions.json` inventory and SHA-256 checksums. Run a tool with
+`--version` to see its package version.
+
+Maintainers can preview a release with `make release-preview VERSION=1.0.0`.
+Pushing `release/1.0.0` at the tip of `main` starts the build and creates
+the final tag `v1.0.0` on the generated release commit.
+The first bundle restores each tool's last individual version before
+the shared `0.6.0`, such as `gerrit-cli 0.2.115` and `jira-tool 0.5.25`.
+See [Releasing the tools](RELEASING.md) for setup and version rules.
+
 ## Install
 
 ```bash

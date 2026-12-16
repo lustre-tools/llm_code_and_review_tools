@@ -7,7 +7,7 @@ from llm_tool_common.version import repo_version
 def get_tool_description() -> ToolDescription:
     return ToolDescription(
         name="jenkins",
-        version=repo_version(),
+        version=repo_version("jenkins"),
         description="LLM-agent-focused CLI for Jenkins build server. "
                     "Query build status, console output, and Gerrit review builds.",
         env_vars=[

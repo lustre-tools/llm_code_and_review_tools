@@ -5,7 +5,7 @@ from pathlib import Path
 
 
 def _version() -> str:
-    # pyproject.toml is the single source (`make bump` sets it), so a
+    # pyproject.toml is the single source of the release number, so a
     # checkout or editable install reads it directly: installed metadata
     # would keep the version from the last `pip install`.
     pyproject = Path(__file__).resolve().parent.parent / "pyproject.toml"

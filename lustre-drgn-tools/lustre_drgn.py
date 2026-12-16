@@ -20,13 +20,22 @@ Examples:
 import argparse
 import importlib.metadata
 import json
+import re
 import sys
 import textwrap
+from pathlib import Path
 
 try:
     _ver = importlib.metadata.version("lustre-drgn-tools")
 except importlib.metadata.PackageNotFoundError:
     _ver = "dev"
+
+# An editable install may predate the last pull. Support Python 3.8 without tomllib.
+_project = Path(__file__).with_name("pyproject.toml")
+if _project.is_file():
+    _match = re.search(r'^version = "([^"]+)"$', _project.read_text(), re.M)
+    if _match:
+        _ver = _match.group(1)
 
 # ── Command registry ─────────────────────────────────────────
 
@@ -446,7 +455,7 @@ def main():
             print_command_list()
             return
 
-        from lustre_analyze import load_program
+        load_program = import_module("lustre_analyze").load_program
 
         prog = load_program(args.vmcore, args.vmlinux,
                             args.mod_dir, args.debug_dir)
@@ -485,7 +494,7 @@ def main():
     if args.pretty:
         os.environ["LUSTRE_DRGN_PRETTY"] = "1"
 
-    from lustre_analyze import load_program
+    load_program = import_module("lustre_analyze").load_program
 
     prog = load_program(args.vmcore, args.vmlinux,
                         args.mod_dir, args.debug_dir)

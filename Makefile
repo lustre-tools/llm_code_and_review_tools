@@ -5,13 +5,13 @@
 #   make configure - Set up the credentials the tools need
 #   make status    - Show which tools have credentials configured
 #   make uninstall - Uninstall all tools
-#   make bump      - Set every tool's version and commit (VERSION=X.Y.0)
+#   make release-preview - Show package versions and notes for VERSION=X.Y.Z
 #   make test      - Run the installer tests
 #   make unit-test - Run every tool's offline test suite
 #   make help      - Show this help
 #
 
-.PHONY: install configure status uninstall bump test unit-test help
+.PHONY: install configure status uninstall release-preview test unit-test help
 
 help:
 	@echo "LLM Code and Review Tools"
@@ -21,7 +21,7 @@ help:
 	@echo "  make configure  Set up the credentials the tools need"
 	@echo "  make status     Show which tools have credentials configured"
 	@echo "  make uninstall  Uninstall all tools"
-	@echo "  make bump       Set every tool's version and commit (VERSION=X.Y.0)"
+	@echo "  make release-preview VERSION=X.Y.Z   Preview the release of HEAD"
 	@echo "  make test       Run the installer tests"
 	@echo "  make unit-test  Run every tool's offline test suite"
 	@echo "  make help       Show this help"
@@ -39,9 +39,8 @@ status:
 uninstall:
 	@./install.sh --uninstall
 
-# About monthly, on main: no other commit changes a version line.
-bump:
-	@./scripts/bump_version.sh "$(VERSION)"
+release-preview:
+	@$(PYTHON) scripts/release.py "$(VERSION)"
 
 test:
 	@./test_install.sh
@@ -50,7 +49,7 @@ test:
 # named "tests", and a single process imports them under the same names.
 TEST_DIRS = llm_tool_common jira_tool gerrit_cli maloo_tool jenkins_tool \
 	janitor_tool lreview lustre_crash patch_shepherd gerrit_dashboard pw_cli \
-	release_priority patchmap
+	release_priority patchmap scripts
 PYTHON ?= $(if $(wildcard .venv/bin/python),$(CURDIR)/.venv/bin/python,python3)
 
 unit-test:
