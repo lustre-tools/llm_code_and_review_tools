@@ -22,6 +22,28 @@ export GERRIT_USER="your-username"
 export GERRIT_PASS="your-http-password"
 ```
 
+`GERRIT_USER` and `GERRIT_PASS` go only to the server in `GERRIT_URL`:
+the same scheme, host and port. Without `GERRIT_URL`, that server is
+`https://review.whamcloud.com`. A request to any other server, such as
+one in a command argument or a commit message, goes without this login.
+A `~/.netrc` entry for that server still applies, as `requests` reads it.
+A write there is refused, and a 401, 403 or 404 there says that the login
+was held back.
+
+**A second server.** To log in to a second Gerrit server, give it a
+credential set of its own in `~/.config/gerrit-cli/.env`, and select it
+with `--user`. The set must have its own `GERRIT_URL`: a set without one inherits the
+`GERRIT_URL` of the default set, and its login then goes only there.
+
+```ini
+[other]
+GERRIT_URL=https://other.example
+GERRIT_USER=your-username
+GERRIT_PASS=your-http-password
+```
+
+`gerrit --user other comments https://other.example/c/project/+/5`
+
 If `gerrit-cli` is not found after install, add `$HOME/.local/bin` to PATH.
 
 `gerrit check` checks authentication using only `GET /accounts/self` (10-second

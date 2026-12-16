@@ -5,8 +5,9 @@ import os
 import re
 from pathlib import Path
 from typing import Any, Optional
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
+import requests
 from llm_tool_common.config import load_env_files
 from pygerrit2 import (  # type: ignore[import-untyped]
     Anonymous,
@@ -101,6 +102,57 @@ CREDENTIAL_HINT = (
 )
 
 
+# The server that GERRIT_USER and GERRIT_PASS are for when GERRIT_URL is
+# not set: the default of the maloo, pw and release-priority tools, which
+# read the same credentials.
+DEFAULT_CREDENTIAL_URL = "https://review.whamcloud.com"
+
+
+def _origin(url: str) -> tuple[str, str, int] | None:
+    """The scheme, host and port of url, or None if url has no clear one.
+
+    A URL with user info, a bad port, no host or a scheme other than
+    http(s) has none, so it matches no configured server.
+    """
+    try:
+        parts = urlsplit(url)
+        port = parts.port
+    except ValueError:
+        return None
+    scheme = parts.scheme.lower()
+    if (scheme not in ("http", "https") or "@" in parts.netloc
+            or not parts.hostname):
+        return None
+    return scheme, parts.hostname.lower(), port or (
+        443 if scheme == "https" else 80)
+
+
+def _host(url: str) -> str:
+    """The host name of url, for a message: never the user info."""
+    origin = _origin(url)
+    return origin[1] if origin else "an unclear server"
+
+
+def _held_back_hint(url: str) -> str:
+    """Why a request to url went without GERRIT_USER and GERRIT_PASS."""
+    configured = os.environ.get("GERRIT_URL") or DEFAULT_CREDENTIAL_URL
+    return (f"The login in GERRIT_USER and GERRIT_PASS is for "
+            f"{_host(configured)}, so the client does not send it to "
+            f"{_host(url)}; see 'A second server' in the gerrit-cli README.")
+
+
+def is_credential_server(url: str) -> bool:
+    """True if url is on the server that GERRIT_USER and GERRIT_PASS are for.
+
+    That is the origin of GERRIT_URL, else of DEFAULT_CREDENTIAL_URL.
+    A URL can come from text of other people, such as a commit message,
+    so the env credential goes to no other server.
+    """
+    origin = _origin(url)
+    configured = os.environ.get("GERRIT_URL") or DEFAULT_CREDENTIAL_URL
+    return origin is not None and origin == _origin(configured)
+
+
 class GerritConfigError(Exception):
     """Raised when Gerrit configuration is missing."""
     pass
@@ -125,12 +177,25 @@ class _ReadOnlyRestAPI(GerritRestAPI):
     refusing here covers them all, including ones added later.
     """
 
+    # Set when the env login exists but is for another server.
+    held_back: str | None = None
+
     def _refuse(self, *_args: Any, **_kwargs: Any) -> Any:
         raise GerritAuthRequired(
             "Gerrit credentials are required to change anything -- reply, "
             "vote, push, abandon, reviewers. Reading works without them. "
-            + CREDENTIAL_HINT
+            + (self.held_back or CREDENTIAL_HINT)
         )
+
+    def get(self, *args: Any, **kwargs: Any) -> Any:
+        try:
+            return super().get(*args, **kwargs)
+        except requests.HTTPError as exc:
+            status = getattr(exc.response, "status_code", None)
+            if (self.held_back and status in (401, 403, 404)
+                    and self.held_back not in str(exc)):
+                exc.args = (f"{exc} {self.held_back}",) + exc.args[1:]
+            raise
 
     post = _refuse
     put = _refuse
@@ -151,8 +216,10 @@ class GerritCommentsClient:
 
         Args:
             url: Gerrit server URL. Defaults to GERRIT_URL env var.
-            username: Gerrit username. Defaults to GERRIT_USER env var.
-            password: Gerrit HTTP password. Defaults to GERRIT_PASS env var.
+            username: Gerrit username. Defaults to GERRIT_USER env var,
+                if url is on the server it is for (is_credential_server).
+            password: Gerrit HTTP password. Defaults to GERRIT_PASS env
+                var, on the same condition.
 
         Raises:
             GerritConfigError: If required credentials are not configured.
@@ -160,8 +227,12 @@ class GerritCommentsClient:
         if ENV_FILE_ERROR:
             raise GerritConfigError(ENV_FILE_ERROR)
         self.url = url or os.environ.get("GERRIT_URL")
-        self.username = username or os.environ.get("GERRIT_USER")
-        self.password = password or os.environ.get("GERRIT_PASS")
+        # Another server reads anonymously.
+        own = bool(self.url) and is_credential_server(self.url)
+        self.username = username or (
+            os.environ.get("GERRIT_USER") if own else None)
+        self.password = password or (
+            os.environ.get("GERRIT_PASS") if own else None)
         # An account chosen for this client, by argument or by --user, is
         # the one its SSH fallbacks act as too.
         self._chosen_user = username or (
@@ -183,9 +254,14 @@ class GerritCommentsClient:
                 url=self.url, auth=HTTPBasicAuth(self.username, self.password)
             )
         else:
-            # Anonymous() rather than auth=None: None makes pygerrit2 fall
-            # back to ~/.netrc and adopt an identity nobody asked for.
+            # Anonymous() rather than auth=None: None makes pygerrit2 take
+            # a ~/.netrc login as the client's own.  requests still adds
+            # a ~/.netrc entry for the request's host, the user's own
+            # setting for that host.
             self.rest = _ReadOnlyRestAPI(url=self.url, auth=Anonymous())
+            if (not own and os.environ.get("GERRIT_USER")
+                    and os.environ.get("GERRIT_PASS")):
+                self.rest.held_back = _held_back_hint(self.url)
         self.rest.kwargs["timeout"] = 60
         # The drafts mode gate rewrites review posts into drafts.
         self.rest = wrap_rest(self.rest)
