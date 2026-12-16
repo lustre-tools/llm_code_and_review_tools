@@ -325,6 +325,112 @@ class TestFindSessionsByCommit:
         client._get_paginated.assert_not_called()
 
 
+def _session(sid, build=10, job="lustre-reviews"):
+    return {"id": sid, "trigger_job": job, "trigger_build": build,
+            "test_group": "review-ldiskfs"}
+
+
+class FakeSessionApi:
+    """Answers _get like the API: one session by id, or a build's list."""
+
+    def __init__(self, sessions, listed=None, list_error=None):
+        self.sessions = {s["id"]: s for s in sessions}
+        self.listed = listed
+        self.list_error = list_error
+        self.calls = []
+
+    def __call__(self, endpoint, params=None, **kwargs):
+        assert endpoint == "test_sessions"
+        self.calls.append(dict(params))
+        assert "review_no" not in params
+        if "id" in params:
+            s = self.sessions.get(params["id"])
+            return [s] if s else []
+        if self.list_error:
+            raise self.list_error
+        if self.listed is not None:
+            return [self.sessions[i] for i in self.listed]
+        return [s for s in self.sessions.values()
+                if (s["trigger_job"], s["trigger_build"])
+                == (params["trigger_job"], params["trigger_build"])]
+
+    def by_id(self):
+        return [c["id"] for c in self.calls if "id" in c]
+
+    def list_reads(self):
+        return sum("id" not in c for c in self.calls)
+
+
+class TestFindSessionsByBuild:
+    """The sessions of a commit come from the build's session list, read
+    once, and only a session missing from it is read on its own."""
+
+    def find(self, client, api, ids):
+        client._get_paginated = MagicMock(
+            return_value=[{"test_session_id": i} for i in ids])
+        client._get = api
+        return client.find_sessions_by_commit("d" * 40)
+
+    def test_one_list_read_for_the_build(self, client):
+        sessions = [_session(f"s{i}") for i in range(1, 6)]
+        other = _session("s9")  # same build, another commit
+        api = FakeSessionApi(sessions + [other])
+        found = self.find(client, api, ["s3", "s1", "s2", "s5", "s4"])
+        assert found == sessions
+        assert api.by_id() == ["s1"]
+        assert {"trigger_job": "lustre-reviews",
+                "trigger_build": 10} in api.calls
+        assert len(api.calls) == 2
+
+    def test_a_session_missing_from_the_list_is_read_alone(self, client):
+        sessions = [_session(f"s{i}") for i in range(1, 4)]
+        api = FakeSessionApi(sessions, listed=["s1", "s2"])
+        assert self.find(client, api, ["s1", "s2", "s3"]) == sessions
+        assert api.by_id() == ["s1", "s3"]
+        assert api.list_reads() == 1
+
+    def test_a_failed_list_read_falls_back(self, client):
+        sessions = [_session(f"s{i}") for i in range(1, 4)]
+        api = FakeSessionApi(sessions,
+                             list_error=requests.ConnectionError("x"))
+        assert self.find(client, api, ["s1", "s2", "s3"]) == sessions
+        assert api.by_id() == ["s1", "s2", "s3"]
+        assert api.list_reads() == 1
+
+    def test_a_session_without_a_build_is_read_alone(self, client):
+        sessions = [{"id": "s1"}, {"id": "s2"}]
+        api = FakeSessionApi([])
+        api.sessions = {s["id"]: s for s in sessions}
+        assert self.find(client, api, ["s1", "s2"]) == sessions
+        assert api.by_id() == ["s1", "s2"]
+
+    def test_a_failed_list_read_costs_one_request(self, client):
+        """The list read is best effort: no retry, a short timeout."""
+        def get(url, params=None, timeout=None):
+            if "id" in params:
+                return _mock_response(json_data=[_session(params["id"])])
+            raise requests.ConnectionError("dropped")
+
+        client.session.get.side_effect = get
+        client._get_paginated = MagicMock(
+            return_value=[{"test_session_id": i} for i in ("s1", "s2")])
+        with patch("maloo_tool.client.time.sleep"):
+            found = client.find_sessions_by_commit("d" * 40)
+        assert [s["id"] for s in found] == ["s1", "s2"]
+        lists = [c for c in client.session.get.call_args_list
+                 if "id" not in c.kwargs["params"]]
+        assert len(lists) == 1
+        assert lists[0].kwargs["timeout"][1] <= 10
+
+    def test_two_builds_read_two_lists(self, client):
+        sessions = [_session("s1", 10), _session("s2", 10),
+                    _session("s3", 11), _session("s4", 11)]
+        api = FakeSessionApi(sessions)
+        assert self.find(client, api, ["s1", "s2", "s3", "s4"]) == sessions
+        assert api.by_id() == ["s1", "s3"]
+        assert api.list_reads() == 2
+
+
 # ---------------------------------------------------------------------------
 # get_patchset_revisions
 # ---------------------------------------------------------------------------

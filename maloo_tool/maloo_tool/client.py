@@ -69,6 +69,9 @@ GET_ATTEMPTS = 4
 # The suite run count of test-history is best effort: one attempt for
 # each read, a read limit shorter than the client's, and few pages.
 COUNT_READ_TIMEOUT = 30.0
+# The list of a build's sessions is best effort: each session can
+# still be read alone.
+BUILD_LIST_READ_TIMEOUT = 10.0
 SUITE_COUNT_PAGES = 3
 RETRY_STATUSES = (502, 503, 504)
 RETRY_EXCEPTIONS = (
@@ -424,12 +427,51 @@ class MalooClient:
             str(review.get("test_session_id") or "").strip()
             for review in reviews
         }
-        sessions = []
-        for sid in sorted(session_ids - {""}):
+        wanted = sorted(session_ids - {""})
+        found: dict[str, dict[str, Any]] = {}
+        builds_read: set[tuple[Any, Any]] = set()
+        for sid in wanted:
+            if sid in found:
+                continue
             s = self.get_session(sid)
-            if s:
-                sessions.append(s)
-        return sessions
+            if not s:
+                continue
+            found[sid] = s
+            # A review build runs 70 to 80 sessions: one list read of the
+            # build saves a read for each of them.  Each build is listed
+            # once, also when its list failed or missed a session.
+            build = (s.get("trigger_job"), s.get("trigger_build"))
+            if build in builds_read:
+                continue
+            builds_read.add(build)
+            for other_id, other in self._sessions_of_build(s).items():
+                if other_id in session_ids:
+                    found.setdefault(other_id, other)
+        return [found[sid] for sid in wanted if sid in found]
+
+    def _sessions_of_build(
+        self, session: dict[str, Any]
+    ) -> dict[str, dict[str, Any]]:
+        """The sessions of the build that ran session, by id, in one read.
+
+        Empty when the session names no build or the read fails; the
+        caller then reads each session on its own.  So the read is best
+        effort: one attempt and BUILD_LIST_READ_TIMEOUT.  Filter by
+        trigger_job and trigger_build only: the API ignores review_no
+        and answers it with the whole table.
+        """
+        job = session.get("trigger_job")
+        build = session.get("trigger_build")
+        if not job or build in (None, ""):
+            return {}
+        try:
+            rows = self._get(
+                "test_sessions", {"trigger_job": job, "trigger_build": build},
+                attempts=1, read_timeout=BUILD_LIST_READ_TIMEOUT,
+            )
+        except (requests.RequestException, ValueError):
+            return {}
+        return {str(r["id"]): r for r in rows if r.get("id")}
 
     # -- Test Sets (suites) --
 
