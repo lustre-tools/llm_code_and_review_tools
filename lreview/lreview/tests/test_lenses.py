@@ -475,6 +475,18 @@ class TestDefault:
         assert check_lenses(args)
         return args
 
+    @pytest.mark.parametrize("command", [("run", "1"), ("bench", "run")])
+    def test_codex_lens_alias_expands_like_the_review_model(self, command):
+        from lreview.models import codex_model
+        args = self._args(*command, "--agent", "codex", "--model", "sol",
+                          "--lens-model", "astra")
+        assert args.lens_model == codex_model("astra").slug
+
+    def test_lens_model_preserves_unknown_and_other_agent_names(self):
+        for agent, name in (("codex", "custom-model"), ("claude", "astra")):
+            args = self._args("run", "1", "--agent", agent, "--lens-model", name)
+            assert args.lens_model == name
+
     def test_agy_lens_review_defaults(self):
         args = self._args("run", "1", "--agent", "agy")
         assert (args.effort, args.lens_model) == ("medium", "flash")
