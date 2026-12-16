@@ -482,3 +482,147 @@ class TestCountFindings:
              "unresolved": False},
             {"line": 3, "message": "z"}]}}
         assert count_findings(spec) == 2
+
+
+PUBLIC = "https://gerrit.example"
+PROXY = "https://proxy.example/gerrit"
+
+
+def detail(sha, project="fs/lustre-release", status="NEW"):
+    return {"current_revision": sha, "project": project, "status": status,
+            "change_id": ID_UP, "subject": "s",
+            "revisions": {sha: {"_number": 2, "ref": "refs/changes/07/7/2"}}}
+
+
+@pytest.fixture
+def servers(monkeypatch):
+    """Fake Gerrit servers by URL: a detail dict, or an exception.
+    answers["timeouts"] lists the timeout of each request."""
+    from gerrit_cli.client import GerritCommentsClient
+    answers, asked, timeouts = {}, [], []
+    monkeypatch.setattr(backport, "_UNREACHABLE", set())
+
+    def get_change_detail(self, number):
+        asked.append((self.url, number))
+        timeouts.append((self.url, self.rest.kwargs["timeout"]))
+        answer = answers[self.url]
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(GerritCommentsClient, "get_change_detail",
+                        get_change_detail)
+    monkeypatch.setattr(GerritCommentsClient, "get_comments",
+                        lambda self, number: {})
+    monkeypatch.delenv("GERRIT_USER", raising=False)
+    monkeypatch.delenv("GERRIT_PASS", raising=False)
+    answers["timeouts"] = timeouts
+    return answers, asked
+
+
+class TestGerritUrl:
+    """A Lustre-change: URL names the public server. GERRIT_URL can
+    reach the same server by another way (a proxy). Its answer counts
+    only when the trailer's commit is a patch set of it: the same
+    number on another server can be another change."""
+
+    def test_without_gerrit_url_the_trailer_host_answers(
+            self, repo, servers, monkeypatch):
+        answers, asked = servers
+        monkeypatch.delenv("GERRIT_URL", raising=False)
+        answers[PUBLIC] = detail(SHA_A)
+        found = backport.gerrit_facts(f"{PUBLIC}/7", repo, SHA_A)
+        assert asked == [(PUBLIC, 7)]
+        assert found.fetch_urls == (f"{PUBLIC}/fs/lustre-release",)
+
+    def test_gerrit_url_answers_for_the_same_change(
+            self, repo, servers, monkeypatch):
+        answers, asked = servers
+        monkeypatch.setenv("GERRIT_URL", PROXY + "/")
+        answers[PROXY] = detail(SHA_A, status="NEW")
+        found = backport.gerrit_facts(f"{PUBLIC}/7", repo, SHA_A)
+        assert asked == [(PROXY, 7)]
+        assert found.sha == SHA_A
+        assert found.fetch_urls == (f"{PROXY}/fs/lustre-release",
+                                    f"{PUBLIC}/fs/lustre-release")
+
+    def test_links_keep_the_public_host(self, repo, servers, monkeypatch):
+        answers, _ = servers
+        monkeypatch.setenv("GERRIT_URL", PROXY)
+        answers[PROXY] = detail(SHA_A)
+        thread = {"a.c": [comment("x", AI_REVIEW_TAG)]}
+        with patch("gerrit_cli.client.GerritCommentsClient.get_comments",
+                   return_value=thread):
+            found = backport.gerrit_facts(f"{PUBLIC}/7", repo, SHA_A)
+        assert [t.url for t in found.threads] == [
+            f"{PUBLIC}/c/fs/lustre-release/+/7/comment/x/"]
+
+    def test_another_change_on_gerrit_url_is_not_used(
+            self, repo, servers, monkeypatch):
+        answers, asked = servers
+        monkeypatch.setenv("GERRIT_URL", PROXY)
+        answers[PROXY] = detail(SHA_B)
+        answers[PUBLIC] = detail(SHA_A)
+        found = backport.gerrit_facts(f"{PUBLIC}/7", repo, SHA_A)
+        assert asked == [(PROXY, 7), (PUBLIC, 7)]
+        assert found.sha == SHA_A
+        assert found.fetch_urls == (f"{PUBLIC}/fs/lustre-release",)
+
+    def test_gerrit_url_failure_falls_back(self, repo, servers, monkeypatch):
+        answers, asked = servers
+        monkeypatch.setenv("GERRIT_URL", PROXY)
+        answers[PROXY] = OSError("refused")
+        answers[PUBLIC] = detail(SHA_A)
+        assert backport.gerrit_facts(f"{PUBLIC}/7", repo, SHA_A).sha == SHA_A
+        assert asked == [(PROXY, 7), (PUBLIC, 7)]
+
+    def test_the_extra_request_has_a_short_timeout(
+            self, repo, servers, monkeypatch):
+        answers, _ = servers
+        monkeypatch.setenv("GERRIT_URL", PROXY)
+        answers[PROXY] = detail(SHA_B)
+        answers[PUBLIC] = detail(SHA_A)
+        backport.gerrit_facts(f"{PUBLIC}/7", repo, SHA_A)
+        assert answers["timeouts"] == [(PROXY, 10), (PUBLIC, 60)]
+
+    def test_an_unreachable_gerrit_url_is_asked_once(
+            self, repo, servers, monkeypatch):
+        import requests
+        answers, asked = servers
+        monkeypatch.setenv("GERRIT_URL", PROXY)
+        answers[PROXY] = requests.ConnectTimeout("no route")
+        answers[PUBLIC] = detail(SHA_A)
+        backport.gerrit_facts(f"{PUBLIC}/7", repo, SHA_A)
+        backport.gerrit_facts(f"{PUBLIC}/7", repo, SHA_A)
+        assert asked == [(PROXY, 7), (PUBLIC, 7), (PUBLIC, 7)]
+
+    def test_a_change_not_found_does_not_skip_gerrit_url(
+            self, repo, servers, monkeypatch):
+        answers, asked = servers
+        monkeypatch.setenv("GERRIT_URL", PROXY)
+        answers[PROXY] = OSError("404")
+        answers[PUBLIC] = detail(SHA_A)
+        backport.gerrit_facts(f"{PUBLIC}/7", repo, SHA_A)
+        backport.gerrit_facts(f"{PUBLIC}/7", repo, SHA_A)
+        assert [url for url, _ in asked] == [PROXY, PUBLIC, PROXY, PUBLIC]
+
+    def test_no_commit_to_check_asks_the_trailer_host(
+            self, repo, servers, monkeypatch):
+        answers, asked = servers
+        monkeypatch.setenv("GERRIT_URL", PROXY)
+        answers[PUBLIC] = detail(SHA_A)
+        backport.gerrit_facts(f"{PUBLIC}/7", repo, None)
+        assert asked == [(PUBLIC, 7)]
+
+    def test_same_server_is_asked_once(self, repo, servers, monkeypatch):
+        answers, asked = servers
+        monkeypatch.setenv("GERRIT_URL", PUBLIC + "/")
+        answers[PUBLIC] = detail(SHA_B)
+        backport.gerrit_facts(f"{PUBLIC}/7", repo, SHA_A)
+        assert asked == [(PUBLIC, 7)]
+
+    def test_resolve_passes_the_trailer_commit(self, repo):
+        with patch.object(backport, "gerrit_facts",
+                          side_effect=OSError) as facts:
+            backport._resolve(repo, Trailer(f"{PUBLIC}/7", SHA_A, False))
+        facts.assert_called_once_with(f"{PUBLIC}/7", repo, SHA_A)
