@@ -496,12 +496,15 @@ def detail(sha, project="fs/lustre-release", status="NEW"):
 
 @pytest.fixture
 def servers(monkeypatch):
-    """Fake Gerrit servers by URL: a detail dict, or an exception."""
+    """Fake Gerrit servers by URL: a detail dict, or an exception.
+    answers["timeouts"] lists the timeout of each request."""
     from gerrit_cli.client import GerritCommentsClient
-    answers, asked = {}, []
+    answers, asked, timeouts = {}, [], []
+    monkeypatch.setattr(backport, "_UNREACHABLE", set())
 
     def get_change_detail(self, number):
         asked.append((self.url, number))
+        timeouts.append((self.url, self.rest.kwargs["timeout"]))
         answer = answers[self.url]
         if isinstance(answer, Exception):
             raise answer
@@ -513,6 +516,7 @@ def servers(monkeypatch):
                         lambda self, number: {})
     monkeypatch.delenv("GERRIT_USER", raising=False)
     monkeypatch.delenv("GERRIT_PASS", raising=False)
+    answers["timeouts"] = timeouts
     return answers, asked
 
 
@@ -571,6 +575,36 @@ class TestGerritUrl:
         answers[PUBLIC] = detail(SHA_A)
         assert backport.gerrit_facts(f"{PUBLIC}/7", repo, SHA_A).sha == SHA_A
         assert asked == [(PROXY, 7), (PUBLIC, 7)]
+
+    def test_the_extra_request_has_a_short_timeout(
+            self, repo, servers, monkeypatch):
+        answers, _ = servers
+        monkeypatch.setenv("GERRIT_URL", PROXY)
+        answers[PROXY] = detail(SHA_B)
+        answers[PUBLIC] = detail(SHA_A)
+        backport.gerrit_facts(f"{PUBLIC}/7", repo, SHA_A)
+        assert answers["timeouts"] == [(PROXY, 10), (PUBLIC, 60)]
+
+    def test_an_unreachable_gerrit_url_is_asked_once(
+            self, repo, servers, monkeypatch):
+        import requests
+        answers, asked = servers
+        monkeypatch.setenv("GERRIT_URL", PROXY)
+        answers[PROXY] = requests.ConnectTimeout("no route")
+        answers[PUBLIC] = detail(SHA_A)
+        backport.gerrit_facts(f"{PUBLIC}/7", repo, SHA_A)
+        backport.gerrit_facts(f"{PUBLIC}/7", repo, SHA_A)
+        assert asked == [(PROXY, 7), (PUBLIC, 7), (PUBLIC, 7)]
+
+    def test_a_change_not_found_does_not_skip_gerrit_url(
+            self, repo, servers, monkeypatch):
+        answers, asked = servers
+        monkeypatch.setenv("GERRIT_URL", PROXY)
+        answers[PROXY] = OSError("404")
+        answers[PUBLIC] = detail(SHA_A)
+        backport.gerrit_facts(f"{PUBLIC}/7", repo, SHA_A)
+        backport.gerrit_facts(f"{PUBLIC}/7", repo, SHA_A)
+        assert [url for url, _ in asked] == [PROXY, PUBLIC, PROXY, PUBLIC]
 
     def test_no_commit_to_check_asks_the_trailer_host(
             self, repo, servers, monkeypatch):
