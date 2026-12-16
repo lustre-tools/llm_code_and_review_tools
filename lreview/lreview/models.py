@@ -21,17 +21,14 @@ from .defaults import (  # noqa: F401 (re-exported)
     AGY_DEFAULT_MODEL, CLAUDE_DEFAULT_EFFORT, CLAUDE_DEFAULT_MODEL,
     CODEX_DEFAULT_MODEL, CURSOR_DEFAULT_MODEL)
 
-# The union of every backend's effort ladder; individual agents and
-# models accept subsets (see CLAUDE_EFFORTS and CodexModel.efforts).
-EFFORT_LEVELS = ("low", "medium", "high", "xhigh", "max", "ultra")
+# Build each ladder from the one below it. The CLI accepts their union.
+XHIGH_EFFORTS = ("low", "medium", "high", "xhigh")
+MAX_EFFORTS = XHIGH_EFFORTS + ("max",)
+ULTRA_EFFORTS = MAX_EFFORTS + ("ultra",)
+PERSISTENT_EFFORTS = ULTRA_EFFORTS + ("persistent",)
+EFFORT_LEVELS = PERSISTENT_EFFORTS
 
-# The ladders: up to "ultra", up to "max", and up to "xhigh" for the
-# older codex models.
-ULTRA_EFFORTS = EFFORT_LEVELS
-MAX_EFFORTS = EFFORT_LEVELS[:-1]
-XHIGH_EFFORTS = EFFORT_LEVELS[:-2]
-
-# claude and agy --effort; "ultra" is codex-only
+# claude and agy --effort
 CLAUDE_EFFORTS = MAX_EFFORTS
 AGY_EFFORTS = MAX_EFFORTS
 
@@ -52,6 +49,14 @@ class CodexModel:
 
 CODEX_MODELS = (
     CodexModel(
+        slug="gpt-6.3-astra",
+        family="GPT-6.3",
+        summary="most capable model for complex coding and professional work",
+        efforts=PERSISTENT_EFFORTS,
+        default_effort="low",
+        aliases=("astra", "astra6.3", "gpt-6.3", "gpt6.3"),
+    ),
+    CodexModel(
         slug="gpt-6.2-sol",
         family="GPT-6.2",
         summary="fast model for coding and everyday work",
@@ -62,10 +67,10 @@ CODEX_MODELS = (
     CodexModel(
         slug="gpt-6.2-astra",
         family="GPT-6.2",
-        summary="most capable model for complex coding and professional work",
+        summary="previous generation Astra for complex, demanding work",
         efforts=ULTRA_EFFORTS,
         default_effort="low",
-        aliases=("astra", "astra6.2"),
+        aliases=("astra6.2",),
     ),
     CodexModel(
         slug="gpt-6.1-sol",

@@ -19,12 +19,13 @@ class TestCatalog:
 
     def test_families_present(self):
         families = {m.family for m in CODEX_MODELS}
-        assert {"GPT-6.2", "GPT-6", "GPT-5.6"} <= families
+        assert {"GPT-6.3", "GPT-6.2", "GPT-6", "GPT-5.6"} <= families
         slugs = {m.slug for m in CODEX_MODELS}
         assert {"gpt-6.2-astra", "gpt-6.1-sol", "gpt-6-astra", "gpt-5.6-sol",
                 "gpt-5.6-terra", "gpt-5.6-luna"} <= slugs
 
     def test_default_is_a_catalog_model(self):
+        assert CODEX_DEFAULT_MODEL == "gpt-6.2-sol"
         assert codex_model(CODEX_DEFAULT_MODEL) is not None
 
     def test_efforts_are_known_levels_and_include_the_default(self):
@@ -58,7 +59,9 @@ class TestCanonicalModel:
         ("sol5.6", "gpt-5.6-sol"),
         ("terra", "gpt-5.6-terra"),
         ("luna", "gpt-5.6-luna"),
-        ("astra", "gpt-6.2-astra"),
+        ("astra", "gpt-6.3-astra"),
+        ("astra6.3", "gpt-6.3-astra"),
+        ("gpt-6.3", "gpt-6.3-astra"),
         ("astra6.2", "gpt-6.2-astra"),
         ("gpt-6", "gpt-6-astra"),
         ("gpt-5.6", "gpt-5.6-terra"),
@@ -89,6 +92,12 @@ class TestValidateSelection:
         validate_selection("codex", "sol", "ultra")
         with pytest.raises(ValueError, match="gpt-5.6-luna"):
             validate_selection("codex", "luna", "ultra")
+
+    def test_persistent_requires_astra_6_3(self):
+        validate_selection("codex", "astra", "persistent")
+        for alias in ("astra6.2", "sol"):
+            with pytest.raises(ValueError, match="--effort persistent"):
+                validate_selection("codex", alias, "persistent")
 
     def test_rejects_ultra_on_a_model_without_it(self):
         with pytest.raises(ValueError) as exc:
