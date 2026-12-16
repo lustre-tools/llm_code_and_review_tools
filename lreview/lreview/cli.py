@@ -189,8 +189,10 @@ def lenses_on(args) -> bool:
 def check_lenses(args) -> bool:
     """Settle args.lenses and check that the lens options fit it."""
     from .lenses import validate_lens_options
+    from .models import canonical_model
     args.lenses = lenses_on(args)
     if args.lenses:
+        args.lens_model = canonical_model(args.agent, args.lens_model)
         err = validate_lens_options(args.agent, args.mode,
                                     args.lens_model, args.lens_effort)
         if err:

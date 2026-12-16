@@ -457,9 +457,13 @@ and found no more. `docs/lens-review-evaluation.md` has the measurements and
     their lenses run before the reviewer starts, without its list: each
     takes every function the diff touches.
 
-  Their model is `--lens-model` (default the review's) and their effort
-  `--lens-effort` (default `medium` on codex, the agent's own
-  elsewhere). The lenses get at most half the review's `--timeout`; one
+  The lenses inherit the reviewer's model unless you set `--lens-model`.
+  With `--agent codex`, lreview expands aliases for both model options.
+  For example, `--model astra --lens-model sol` runs the reviewer on Astra
+  and the five lenses on Sol.
+
+  `--lens-effort` defaults to `medium` on codex and the agent's own
+  effort elsewhere. The lenses get at most half the review's `--timeout`; one
   that fails or runs out of time leaves no file, and the reviewer goes
   on without it, and is not run again. The logs sit beside the
   review's (`kreview-<change>-<run>.lens-<lens>.jsonl`, and
