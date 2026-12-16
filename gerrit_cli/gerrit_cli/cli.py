@@ -457,7 +457,7 @@ def build_parser() -> argparse.ArgumentParser:
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=__doc__,
     )
-    parser.add_argument("--version", action=VersionAction)
+    parser.add_argument("--version", action=VersionAction, tool="gerrit")
     parser.add_argument(
         "--envelope",
         action="store_true",

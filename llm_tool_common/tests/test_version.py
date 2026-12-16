@@ -1,4 +1,4 @@
-"""Tests for the one version of all tools."""
+"""Version reporting in checkouts and installed distributions."""
 
 import argparse
 import re
@@ -21,8 +21,8 @@ def git(repo, *args):
          *args], check=True, capture_output=True, text=True).stdout.strip()
 
 
-def write_version(repo, text):
-    path = repo / "llm_tool_common" / "pyproject.toml"
+def write_version(repo, text, directory="llm_tool_common"):
+    path = repo / directory / "pyproject.toml"
     path.parent.mkdir(exist_ok=True)
     path.write_text(f'[project]\nname = "x"\nversion = "{text}"\n')
 
@@ -54,6 +54,38 @@ def publish(repo):
 
 
 class TestRepoVersion:
+    @pytest.fixture(autouse=True)
+    def no_bundle_by_default(self, tmp_path, monkeypatch):
+        # CI runs these tests both with editable packages and with the wheel.
+        monkeypatch.setattr(version, "_MANIFEST", tmp_path / "versions.json")
+
+    def test_telemetry_moves_from_shared_builds_to_independent_versions(self, repo):
+        write_version(repo, "0.6.0", "jira_tool")
+        write_version(repo, "0.6.0", "gerrit_cli")
+        commit(repo, "shared")
+        publish(repo)
+        assert version.published_version("jira") == "0.6.1"
+
+        for directory in ("llm_tool_common", "jira_tool", "gerrit_cli"):
+            write_version(repo, "0.7.0", directory)
+        (repo / "llm_tool_common/CHANGELOG.md").write_text("## 0.7.0 - 2026-12-16\n")
+        commit(repo, "release")
+        commit(repo, "unrelated")
+        for tool in ("jira", "gerrit", "gc", "llm-tools-timing"):
+            assert version.repo_version(tool) == version.published_version(tool) == "0.7.0"
+
+        write_version(repo, "0.7.1", "jira_tool")
+        commit(repo, "next-release")
+        assert version.repo_version("jira") == version.published_version("jira") == "0.7.1"
+        assert version.repo_version("gc") == version.published_version("gerrit") == "0.7.0"
+
+    def test_wheel_uses_its_own_metadata(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(update_check, "_REPO", tmp_path)
+        releases = {"lreview": "1.1.0", "jenkins-tool": "3.0.0"}
+        monkeypatch.setattr(version.metadata, "version", releases.__getitem__)
+        assert version.repo_version("lreview") == "1.1.0"
+        assert version.published_version("jenkins") == "3.0.0"
+
     def test_the_bump_itself_is_the_plain_version(self, repo):
         assert version.repo_version() == "0.6.0"
 
@@ -107,6 +139,12 @@ class TestRepoVersion:
         monkeypatch.setattr(version.metadata, "version", missing)
         assert version.repo_version() == "unknown"
 
+    def test_release_wheel_uses_the_tool_version_for_cli_and_telemetry(self, tmp_path, monkeypatch):
+        version._MANIFEST.write_text('{"release":"1.0.0","tools":{"gerrit-cli":"0.7.0"}}')
+        monkeypatch.setattr(update_check, "_REPO", tmp_path)
+        monkeypatch.setattr(version.metadata, "version", lambda name: "3.0.0")
+        assert version.repo_version("gc") == version.published_version("gerrit") == "0.7.0"
+
 
 class TestPublishedVersion:
     def test_local_commits_are_not_counted(self, repo):
@@ -127,32 +165,44 @@ class TestPublishedVersion:
 
 class TestOptions:
     def test_argparse(self, repo, capsys):
+        (repo / "llm_tool_common/CHANGELOG.md").touch()
+        write_version(repo, "1.2.3", "gerrit_cli")
         parser = argparse.ArgumentParser(prog="tool")
-        parser.add_argument("--version", action=version.VersionAction)
+        parser.add_argument("--version", action=version.VersionAction, tool="gerrit")
         assert parser.parse_args([]) == argparse.Namespace()
         with pytest.raises(SystemExit) as exc:
             parser.parse_args(["--version"])
         assert exc.value.code == 0
-        assert capsys.readouterr().out == "tool 0.6.0\n"
+        assert capsys.readouterr().out == "tool 1.2.3\n"
 
     def test_click(self, repo):
+        (repo / "llm_tool_common/CHANGELOG.md").touch()
+        write_version(repo, "1.2.4", "jira_tool")
+
         @click.command()
-        @version.version_option("tool")
+        @version.version_option("jira")
         def main():
             click.echo("ran")
 
         result = CliRunner().invoke(main, ["--version"])
-        assert (result.exit_code, result.output) == (0, "tool, version 0.6.0\n")
+        assert (result.exit_code, result.output) == (0, "jira, version 1.2.4\n")
         assert CliRunner().invoke(main, []).output == "ran\n"
 
 
-def test_every_tool_has_the_same_version():
-    """Only `make bump` changes it: a version line in a PR is a mistake."""
+def test_release_versions_match_the_latest_changelog():
     versions = {}
     for path in REPO.glob("*/pyproject.toml"):
         project = tomllib.loads(path.read_text()).get("project", {})
         if "version" in project:
             versions[path.parent.name] = project["version"]
     assert len(versions) > 5
-    assert len(set(versions.values())) == 1, versions
-    assert re.fullmatch(r"\d+\.\d+\.0", versions["llm_tool_common"])
+    if not (REPO / "llm_tool_common/CHANGELOG.md").is_file():
+        assert len(set(versions.values())) == 1, versions
+        assert re.fullmatch(r"0\.\d+\.0", versions["llm_tool_common"])
+        return
+    for directory, number in versions.items():
+        changelog = REPO / directory / "CHANGELOG.md"
+        if not changelog.exists():  # New package awaiting its first release.
+            continue
+        text = changelog.read_text()
+        assert re.search(r"^## (\S+) - ", text, re.M).group(1) == number, directory

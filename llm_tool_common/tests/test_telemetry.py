@@ -189,6 +189,14 @@ class TestClickGroup:
 
 
 class TestPayloadAndSend:
+    def test_each_tool_reports_its_own_version(self, monkeypatch):
+        versions = {"jira": "1.2.0", "gerrit": "2.0.3"}
+        monkeypatch.setattr("llm_tool_common.version.published_version", versions.__getitem__)
+        for tool in versions:
+            telemetry.record(tool, "get", True)
+        tools = telemetry._payload()["tools"]
+        assert {k: v["version"] for k, v in tools.items()} == versions
+
     def test_payload_is_the_closed_list(self):
         telemetry.record("gerrit", "info", True)
         payload = telemetry._payload()

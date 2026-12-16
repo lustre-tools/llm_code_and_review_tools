@@ -25,6 +25,7 @@ from typing import Optional
 CONFLICTS_PROMPT_PATH = Path(__file__).resolve().parent / "conflicts.md"
 _DECONFLICTING = Path("skills") / "gerrit-patch-workflow" / "deconflicting.md"
 DECONFLICTING_PATHS = (
+    Path(__file__).with_name("deconflicting.md"),  # release wheel
     Path(__file__).resolve().parents[2] / _DECONFLICTING,
     Path.home() / ".claude" / _DECONFLICTING,
 )

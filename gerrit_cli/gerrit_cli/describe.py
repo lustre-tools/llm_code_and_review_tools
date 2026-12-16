@@ -107,7 +107,7 @@ def get_tool_description() -> ToolDescription:
     """Return the complete gerrit-cli tool API description."""
     return ToolDescription(
         name="gerrit-cli",
-        version=repo_version(),
+        version=repo_version("gerrit"),
         description=(
             "Gerrit code review tool for LLM agents. "
             "Extract comments, reply, review diffs, and manage patch series. "

@@ -25,3 +25,13 @@ jobs:
           -e ./maloo_tool -e ./jenkins_tool -e ./janitor_tool
           -e ./lreview -e ./lustre_crash -e ./gerrit_dashboard
       - run: make unit-test PYTHON=python
+      - name: Test the single-wheel install outside the editable environment
+        if: matrix.python-version == '3.11'
+        run: |
+          python -m venv "$RUNNER_TEMP/wheel"
+          source "$RUNNER_TEMP/wheel/bin/activate"
+          python -m pip install 'setuptools>=77' wheel packaging tomli-w
+          python scripts/release_wheel.py 0.0.0
+          python -m pip install dist/*.whl
+          python -m pip check
+          python scripts/release_wheel.py 0.0.0 --verify

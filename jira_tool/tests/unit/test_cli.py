@@ -2511,9 +2511,9 @@ class TestCLIDescribe:
         from llm_tool_common.version import repo_version
 
         described = json.loads(runner.invoke(main, ["describe"]).output)
-        assert described["version"] == repo_version()
+        assert described["version"] == repo_version("jira")
         assert runner.invoke(main, ["--version"]).output == (
-            f"jira, version {repo_version()}\n")
+            f"jira, version {repo_version('jira')}\n")
 
     def test_every_command_is_described(self, runner):
         import click

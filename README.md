@@ -67,7 +67,44 @@ Details: [lreview/README.md](lreview/README.md).
 - **patch_shepherd** -- automated patch series monitoring
   (`gerrit watch`). Not yet suitable for general use.
 
+## Releases
+
+Each GitHub release ships **one wheel for the entire toolkit**. The
+wheel version matches the release tag. Each tool keeps its own
+`--version` and `CHANGELOG.md`, so a Jira fix leaves Gerrit's version
+unchanged. The release includes a `versions.json` inventory and SHA-256
+checksums.
+
+Maintainers can preview a release with `make release-preview VERSION=1.0.0`.
+Pushing `release/1.0.0` at the tip of `main` starts the build and creates
+the final tag `v1.0.0` on the generated release commit.
+The first release starts every tool at `0.7.0`, above the shared
+`0.6.x` builds. Subsequent releases advance only the tools that changed.
+See [Releasing the tools](RELEASING.md) for setup and version rules.
+
 ## Install
+
+### Fixed release
+
+Download the wheel from [GitHub Releases](https://github.com/lustre-tools/llm_code_and_review_tools/releases).
+Use a separate virtual environment with Python 3.11 or newer. For example,
+to install the entire toolkit from release `v1.0.0`, run
+
+```bash
+python3 -m venv ~/.venvs/llm-tools
+source ~/.venvs/llm-tools/bin/activate
+python -m pip install ./llm_code_and_review_tools-1.0.0-py3-none-any.whl
+gerrit --version
+jira --version
+lreview --version
+```
+
+Pip resolves the external Python dependencies. For vmcore analysis on
+Linux, append `[drgn]` to the wheel filename and quote the argument.
+Use `lreview setup` to configure the agent and review prompts. This
+installation stays at the selected release until you install another wheel.
+
+### Git checkout with updates
 
 ```bash
 ./install.sh            # install all tools, or update them
