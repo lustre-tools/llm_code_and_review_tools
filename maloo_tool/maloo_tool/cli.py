@@ -480,6 +480,10 @@ def failures(session_url: str, cleanup_error: bool, pretty: bool) -> None:
 
     A test set id shows the failures of the session that holds it, and
     "resolved_from" says so, as in `maloo session`.
+
+    Each suite carries its "test_set_script_id" and each failed subtest
+    its "sub_test_script_id": the IDs of the suite and the test that
+    the Maloo search page takes.
     """
     given_id = _extract_session_id(session_url)
     client = _make_client()
@@ -518,6 +522,7 @@ def failures(session_url: str, cleanup_error: bool, pretty: bool) -> None:
             row = {
                 "id": st.get("id"),
                 "name": st_name,
+                "sub_test_script_id": st.get("sub_test_script_id"),
                 "status": st["status"],
                 "error": st.get("error", ""),
                 "duration": st.get("duration"),
@@ -532,6 +537,7 @@ def failures(session_url: str, cleanup_error: bool, pretty: bool) -> None:
         failed_suites.append({
             "suite": suite_name,
             "suite_id": ts["id"],
+            "test_set_script_id": ts.get("test_set_script_id"),
             "status": ts["status"],
             "failed_count": ts.get("sub_tests_failed_count", 0),
             "total_count": ts.get("sub_tests_count", 0),

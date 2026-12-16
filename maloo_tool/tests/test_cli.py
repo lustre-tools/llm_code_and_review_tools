@@ -156,6 +156,33 @@ class TestFailures:
         # Names are one request each; only the failed ones are wanted.
         mock_client.resolve_subtest_names.assert_called_once_with([failed])
 
+    def test_failures_keep_the_script_ids(self, runner, mock_client):
+        """The script IDs build a link to the Maloo search page."""
+        mock_client.get_session.return_value = {"id": SID_1}
+        mock_client.get_test_sets.return_value = [{
+            "id": TSID_1, "test_set_script_id": "script-san",
+            "status": "FAIL",
+        }]
+        mock_client.resolve_test_set_names.return_value = {
+            "script-san": "sanity"}
+        mock_client.get_subtests.return_value = [
+            {"id": "st-39b", "sub_test_script_id": "sub-39b",
+             "status": "FAIL"},
+            {"id": "st-40", "status": "FAIL", "order": 6},
+        ]
+        mock_client.resolve_subtest_names.return_value = {
+            "sub-39b": "test_39b"}
+
+        result = runner.invoke(main, ["failures", SID_1])
+        suite = _parse_output(result)["failed_suites"][0]
+        assert suite["suite"] == "sanity"
+        assert suite["suite_id"] == TSID_1
+        assert suite["test_set_script_id"] == "script-san"
+        rows = suite["failed_subtests"]
+        assert [(r["id"], r["name"], r["sub_test_script_id"])
+                for r in rows] == [("st-39b", "test_39b", "sub-39b"),
+                                   ("st-40", "order_6", None)]
+
     def test_failures_no_failures(self, runner, mock_client):
         mock_client.get_session.return_value = {
             "id": SID_1,
