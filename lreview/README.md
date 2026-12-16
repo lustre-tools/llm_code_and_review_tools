@@ -318,6 +318,14 @@ that applies to the port is an `UPSTREAM-BLOCKER`, because the port can land
 before the upstream change. If it cannot get an upstream commit, the
 review still runs and says so.
 
+The `Lustre-change:` URL names the public Gerrit. When `GERRIT_URL` names
+another server (a proxy, for example), `lreview` asks that server first,
+with the same credentials as the `gerrit` CLI. It uses the answer only when
+the commit of the `Lustre-commit:` trailer is a patch set of that change,
+because the same number on another server can be another change. Otherwise
+it asks the server of the URL. It fetches the upstream commit from both
+servers, and links to comments name the server of the URL.
+
 A port that lost its trailers looks like a change of its own branch, and
 that is the mistake the review must catch. So a Gerrit change on any
 branch other than `fs/lustre-release` `master` without trailers is looked

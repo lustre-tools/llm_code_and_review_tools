@@ -16,6 +16,7 @@ release branch to another without a master change.  The Change-Id of
 the same patch is the same on every branch.
 """
 
+import os
 import re
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -160,30 +161,62 @@ def open_ai_threads(comments: dict, comment_url) -> list[ReviewThread]:
     return found
 
 
-def gerrit_facts(url: str, repo: Path) -> GerritFacts:
+def _ask_gerrit(base_url: str, number: int, commit: Optional[str]):
+    """The detail of a change, the server that gave it, and its client.
+
+    base_url is the server of the Lustre-change URL, the public one. GERRIT_URL, as the gerrit CLI reads
+    it, can reach the same server by another way (a proxy) that works
+    where the public URL does not. Its answer is used only when the
+    trailer's commit is a patch set of the change: the same number on
+    another server can be another change. Else the URL's own server
+    answers, as before.
+    """
+    from gerrit_cli.client import GerritCommentsClient
+
+    configured = (os.environ.get("GERRIT_URL") or "").rstrip("/")
+    if commit and configured and configured != base_url:
+        try:
+            client = GerritCommentsClient(url=configured)
+            detail = client.get_change_detail(number)
+            if commit in detail.get("revisions", {}):
+                return detail, configured, client
+        except Exception:  # noqa: BLE001 - the URL's own server is next
+            pass
+    client = GerritCommentsClient(url=base_url)
+    return client.get_change_detail(number), base_url, client
+
+
+def gerrit_facts(url: str, repo: Path,
+                 commit: Optional[str] = None) -> GerritFacts:
     """Ask Gerrit about the upstream change behind a Lustre-change URL."""
     from gerrit_cli.client import GerritCommentsClient
 
     base_url, number = GerritCommentsClient.parse_gerrit_url(url)
-    client = GerritCommentsClient(url=base_url)
-    detail = client.get_change_detail(number)
+    base_url = base_url.rstrip("/")
+    detail, server, client = _ask_gerrit(base_url, number, commit)
     sha = detail["current_revision"]
     revision = detail["revisions"][sha]
     project = detail["project"]
     threads = ()
     if detail.get("status") != "MERGED":
-        web = client.format_change_url(project, number)
+        # Links name the public server, not the way lreview reached it.
+        web = f"{base_url}/c/{project}/+/{number}"
         threads = tuple(open_ai_threads(
             client.get_comments(number),
             lambda cid: f"{web}/comment/{cid}/"))
+    fetch_urls = []
+    for host in dict.fromkeys((server, base_url)):
+        for fetch_url in (wt.gerrit_remote_urls(repo, host, project)
+                          + [f"{host}/{project}"]):
+            if fetch_url not in fetch_urls:
+                fetch_urls.append(fetch_url)
     return GerritFacts(
         sha=sha, patchset=revision["_number"],
         status=detail.get("status", ""), change_id=detail.get("change_id"),
         subject=detail.get("subject", ""),
         patchsets={s: r["_number"] for s, r in detail["revisions"].items()},
         threads=threads, ref=revision.get("ref", ""),
-        fetch_urls=tuple(wt.gerrit_remote_urls(repo, base_url, project)
-                         + [f"{base_url.rstrip('/')}/{project}"]))
+        fetch_urls=tuple(fetch_urls))
 
 
 def _local(repo: Path, trailer: Trailer, name: str) -> Upstream:
@@ -202,7 +235,8 @@ def _resolve(repo: Path, trailer: Trailer) -> Upstream:
             and wt.commit_exists(repo, trailer.commit)):
         return _local(repo, trailer, name)
     try:
-        facts = gerrit_facts(trailer.url, repo) if trailer.url else None
+        facts = (gerrit_facts(trailer.url, repo, trailer.commit)
+                 if trailer.url else None)
         if facts is not None and not wt.commit_exists(repo, facts.sha):
             wt.fetch_change(repo, list(facts.fetch_urls), facts.ref)
     except Exception:  # noqa: BLE001 - offline, or no access: use the hash
