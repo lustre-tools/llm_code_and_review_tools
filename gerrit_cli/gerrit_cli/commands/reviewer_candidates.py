@@ -710,6 +710,10 @@ def cmd_reviewer_candidates(args):
             data["domain_unchecked"] = unchecked
         if pool > 0:
             candidates = candidates[:pool]
+        # Read before balancing: a listed maintainer is not held as the
+        # gatekeeper.  That is all it changes in the ranking.
+        from .maintainers import change_maintainers, mark_maintainers
+        source, maintainers = change_maintainers(repo, args.ref, paths)
         order = "score"
         if balancing:
             from . import reviewer_load
@@ -719,7 +723,8 @@ def cmd_reviewer_candidates(args):
                     client = _cli().GerritCommentsClient()
                 reviewer_load.add_gerrit_load(client, candidates)
             candidates = reviewer_load.balance(
-                candidates, asked, guess_gatekeeper=not gatekeepers)
+                candidates, asked, guess_gatekeeper=not gatekeepers,
+                maintainers=maintainers)
             order = "balanced"
             if asked is not None:
                 data["asked_by"] = asked.get("by")
@@ -760,8 +765,6 @@ def cmd_reviewer_candidates(args):
         # fb-019d54d2436c: the LFSCK maintainer get_maintainer.pl names
         # first was not ranked.  MAINTAINERS is stale (Patrick,
         # 2026-11-12): beside the ranking only, never in it.
-        from .maintainers import change_maintainers, mark_maintainers
-        source, maintainers = change_maintainers(repo, args.ref, paths)
         data["maintainers_file"] = source
         data["maintainers"] = mark_maintainers(
             maintainers, candidates, excluded, on_change,

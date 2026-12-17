@@ -1052,6 +1052,9 @@ commits. That person is held as the gatekeeper in every window, marked
 `gatekeeper: true`. Any use turns off the guess that holds whoever has a
 Reviewed-by on 80% of the commits. Without it, the guess stays on. The
 hold shows with `--load` or `--asked`.
+A gatekeeper, named or guessed, whom MAINTAINERS lists (`R` or `M`) for a
+section that covers the change's files is not held for those files. The
+file is stale, so this only releases a hold: it ranks and adds no one.
 
 `--fixes` reads the `Fixes:` lines of the change's commit message, finds
 the author of each commit in `--repo`, and puts each author first, marked
