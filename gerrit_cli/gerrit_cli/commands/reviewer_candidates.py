@@ -198,7 +198,8 @@ def _bot(name, email):
     return is_bot_participant({"name": name, "username": (email or "").split("@")[0]})
 
 
-def rank_candidates(commits, exclude=(), on_change=None, fixes=()):
+def rank_candidates(commits, exclude=(), on_change=None, fixes=(),
+                    gatekeepers=()):
     """Tally reviews and authorship per person and file, then rank.
 
     exclude: [(name, email, reason)] people left out (owner, author).
@@ -207,6 +208,8 @@ def rank_candidates(commits, exclude=(), on_change=None, fixes=()):
     fixes: [(name, email)] authors of the commits the change fixes: put
     first and marked fixes, even with no history on the files; an
     exclusion still applies to them.
+    gatekeepers: [(name, email)] people the caller names as the gatekeeper
+    who lands the commits: marked gatekeeper, in every window.
     Returns (candidates, excluded), each ranked by score.
     """
     ids = Identities()
@@ -220,6 +223,8 @@ def rank_candidates(commits, exclude=(), on_change=None, fixes=()):
                 events.append((name, email, kind, path, commit["date"]))
     # Before any root is used as a key: adding an identity can merge two.
     for name, email in fixes:
+        ids.add(name, email)
+    for name, email in gatekeepers:
         ids.add(name, email)
 
     people = {}
@@ -267,6 +272,7 @@ def rank_candidates(commits, exclude=(), on_change=None, fixes=()):
         root = ids.lookup(name, email)
         if root is not None:
             excluded_roots.setdefault(root, reason)
+    gatekeeper_roots = {ids.lookup(name, email) for name, email in gatekeepers}
     roles = {}
     for name, email, role in on_change or ():
         root = ids.lookup(name, email)
@@ -300,6 +306,8 @@ def rank_candidates(commits, exclude=(), on_change=None, fixes=()):
         }
         if root in fixes_roots:
             entry["fixes"] = True
+        if root in gatekeeper_roots:
+            entry["gatekeeper"] = True
         names = sorted(person["names"])
         emails = sorted(person["emails"])
         if len(names) > 1 or len(emails) > 1:
@@ -659,6 +667,7 @@ def cmd_reviewer_candidates(args):
             if client is None:
                 client = _cli().GerritCommentsClient()
         accounts = {}
+        gatekeepers = [(g, g) for g in (getattr(args, "gatekeeper", None) or [])]
         fixes = []
         if getattr(args, "fixes", False):
             data["fixes"] = fixes_authors(repo, message)
@@ -672,7 +681,7 @@ def cmd_reviewer_candidates(args):
             WIDEN_BELOW people not on the change are kept."""
             commits = git_history(repo, args.ref, paths, months)
             candidates, excluded = rank_candidates(commits, exclude, on_change,
-                                                   fixes)
+                                                   fixes, gatekeepers)
             if not domains:
                 return commits, candidates, excluded, 0
 
@@ -701,6 +710,10 @@ def cmd_reviewer_candidates(args):
             data["domain_unchecked"] = unchecked
         if pool > 0:
             candidates = candidates[:pool]
+        # Read before balancing: a listed maintainer is not held as the
+        # gatekeeper.  That is all it changes in the ranking.
+        from .maintainers import change_maintainers, mark_maintainers
+        source, maintainers = change_maintainers(repo, args.ref, paths)
         order = "score"
         if balancing:
             from . import reviewer_load
@@ -709,7 +722,9 @@ def cmd_reviewer_candidates(args):
                 if client is None:
                     client = _cli().GerritCommentsClient()
                 reviewer_load.add_gerrit_load(client, candidates)
-            candidates = reviewer_load.balance(candidates, asked)
+            candidates = reviewer_load.balance(
+                candidates, asked, guess_gatekeeper=not gatekeepers,
+                maintainers=maintainers)
             order = "balanced"
             if asked is not None:
                 data["asked_by"] = asked.get("by")
@@ -750,8 +765,6 @@ def cmd_reviewer_candidates(args):
         # fb-019d54d2436c: the LFSCK maintainer get_maintainer.pl names
         # first was not ranked.  MAINTAINERS is stale (Patrick,
         # 2026-11-12): beside the ranking only, never in it.
-        from .maintainers import change_maintainers, mark_maintainers
-        source, maintainers = change_maintainers(repo, args.ref, paths)
         data["maintainers_file"] = source
         data["maintainers"] = mark_maintainers(
             maintainers, candidates, excluded, on_change,

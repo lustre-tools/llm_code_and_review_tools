@@ -304,7 +304,7 @@ def _days_since(stamp, now):
     return (now - then).total_seconds() / 86400
 
 
-def weigh(candidate, now=None):
+def weigh(candidate, now=None, guess_gatekeeper=True, maintainer=False):
     """(balanced, factors, holds) for one candidate.
 
     balanced = sqrt(score) x queue x asks x answers.  The square root
@@ -316,7 +316,14 @@ def weigh(candidate, now=None):
     holds = []
     seldom = None
     balanced = math.sqrt(max(0, candidate.get("score") or 0))
-    if ((candidate.get("review_share") or 0) >= GATEKEEPER_SHARE
+    # A named gatekeeper is held whatever their share; naming any turns the
+    # share guess off.  A maintainer of these files is not held for them.
+    if maintainer:
+        pass
+    elif candidate.get("gatekeeper"):
+        holds.append("named as the gatekeeper who lands the commits")
+    elif (guess_gatekeeper
+            and (candidate.get("review_share") or 0) >= GATEKEEPER_SHARE
             and (candidate.get("reviewed") or 0) >= GATEKEEPER_REVIEWS):
         holds.append("on nearly every commit: the gatekeeper who lands them")
     load = candidate.get("load")
@@ -363,18 +370,30 @@ def weigh(candidate, now=None):
     return round(balanced, 2), factors, holds
 
 
-def balance(candidates, asked=None, now=None):
+def balance(candidates, asked=None, now=None, guess_gatekeeper=True,
+            maintainers=()):
     """Attach asked, balanced, factors and hold to each candidate and
     return them in balanced order, held ones last and fixes authors
-    first among the rest."""
+    first among the rest.  maintainers (from MAINTAINERS, for the change's
+    files) are never held as the gatekeeper; the list only releases that
+    hold."""
+    from .maintainers import person_keys
     index = _asked_index((asked or {}).get("people") or [])
+    listed = {k for m in maintainers
+              for k in person_keys([m["name"]], [m["email"]])}
     for candidate in candidates:
         if asked is not None:
             record = match_asked(candidate, index)
             candidate["asked"] = ({k: record.get(k) for k in (
                 "asked", "answered", "pending", "asked_14d", "last_asked",
                 "median_answer_days") if k in record} if record else None)
-        balanced, factors, holds = weigh(candidate, now)
+        balanced, factors, holds = weigh(
+            candidate, now, guess_gatekeeper,
+            bool(listed & set(person_keys(
+                [candidate.get("name")]
+                + list((candidate.get("aliases") or {}).get("names") or []),
+                [candidate.get("email")]
+                + list((candidate.get("aliases") or {}).get("emails") or [])))))
         candidate["balanced"] = balanced
         candidate["factors"] = factors
         candidate["hold"] = holds or None
