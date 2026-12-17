@@ -52,7 +52,8 @@ ORDER_RULES = {
     "balanced": "people without a hold first, then held people; within "
                 "each, by balanced (sqrt(score) x queue x asks x answers), "
                 "highest first. Hold: pending asks >= max(6, 7 days of "
-                "their Code-Review rate), a gatekeeper, or asked 4+ times, "
+                "their Code-Review rate), a gatekeeper (named with --gatekeeper, or, "
+                "without it, on 80%+ of the commits), or asked 4+ times, "
                 "answered none and under 20 Code-Review votes on Gerrit in "
                 "30 days (held 14 days after each ask; someone who votes "
                 "more is not held for it); hold_at is the pending count that "
@@ -198,7 +199,8 @@ def _bot(name, email):
     return is_bot_participant({"name": name, "username": (email or "").split("@")[0]})
 
 
-def rank_candidates(commits, exclude=(), on_change=None, fixes=()):
+def rank_candidates(commits, exclude=(), on_change=None, fixes=(),
+                    gatekeepers=()):
     """Tally reviews and authorship per person and file, then rank.
 
     exclude: [(name, email, reason)] people left out (owner, author).
@@ -207,6 +209,8 @@ def rank_candidates(commits, exclude=(), on_change=None, fixes=()):
     fixes: [(name, email)] authors of the commits the change fixes: put
     first and marked fixes, even with no history on the files; an
     exclusion still applies to them.
+    gatekeepers: [(name, email)] people the caller names as the gatekeeper
+    who lands the commits: marked gatekeeper, in every window.
     Returns (candidates, excluded), each ranked by score.
     """
     ids = Identities()
@@ -220,6 +224,8 @@ def rank_candidates(commits, exclude=(), on_change=None, fixes=()):
                 events.append((name, email, kind, path, commit["date"]))
     # Before any root is used as a key: adding an identity can merge two.
     for name, email in fixes:
+        ids.add(name, email)
+    for name, email in gatekeepers:
         ids.add(name, email)
 
     people = {}
@@ -267,6 +273,7 @@ def rank_candidates(commits, exclude=(), on_change=None, fixes=()):
         root = ids.lookup(name, email)
         if root is not None:
             excluded_roots.setdefault(root, reason)
+    gatekeeper_roots = {ids.lookup(name, email) for name, email in gatekeepers}
     roles = {}
     for name, email, role in on_change or ():
         root = ids.lookup(name, email)
@@ -300,6 +307,8 @@ def rank_candidates(commits, exclude=(), on_change=None, fixes=()):
         }
         if root in fixes_roots:
             entry["fixes"] = True
+        if root in gatekeeper_roots:
+            entry["gatekeeper"] = True
         names = sorted(person["names"])
         emails = sorted(person["emails"])
         if len(names) > 1 or len(emails) > 1:
@@ -659,6 +668,7 @@ def cmd_reviewer_candidates(args):
             if client is None:
                 client = _cli().GerritCommentsClient()
         accounts = {}
+        gatekeepers = [(g, g) for g in (getattr(args, "gatekeeper", None) or [])]
         fixes = []
         if getattr(args, "fixes", False):
             data["fixes"] = fixes_authors(repo, message)
@@ -672,7 +682,7 @@ def cmd_reviewer_candidates(args):
             WIDEN_BELOW people not on the change are kept."""
             commits = git_history(repo, args.ref, paths, months)
             candidates, excluded = rank_candidates(commits, exclude, on_change,
-                                                   fixes)
+                                                   fixes, gatekeepers)
             if not domains:
                 return commits, candidates, excluded, 0
 
@@ -709,7 +719,8 @@ def cmd_reviewer_candidates(args):
                 if client is None:
                     client = _cli().GerritCommentsClient()
                 reviewer_load.add_gerrit_load(client, candidates)
-            candidates = reviewer_load.balance(candidates, asked)
+            candidates = reviewer_load.balance(
+                candidates, asked, guess_gatekeeper=not gatekeepers)
             order = "balanced"
             if asked is not None:
                 data["asked_by"] = asked.get("by")
