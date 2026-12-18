@@ -512,50 +512,6 @@ out=$(printf 'y\n\n\n\n' | env HOME="$HOME_DIR" VERIFY=0 \
 contains "an unanswered optional credential leaves it read-only" \
     "leaving Jenkins read-only" "$out"
 
-# --- one version for every tool --------------------------------------------
-bump_repo() {  # a checkout shaped like this one
-    local repo
-    repo=$(mktemp -d)
-    TRASH="$TRASH $repo"
-    (
-        cd "$repo" || exit 1
-        git init -q .
-        git config user.email t@example.invalid
-        git config user.name Test
-        for tool in jira_tool llm_tool_common; do
-            mkdir -p "$tool"
-            printf '[project]\nname = "%s"\nversion = "0.6.0"\n\n[tool.other]\nversion = "0.2.0"\n' \
-                "$tool" > "$tool/pyproject.toml"
-        done
-        mkdir scripts unversioned
-        echo '[tool.pytest.ini_options]' > unversioned/pyproject.toml
-        cp "$SCRIPT_DIR/scripts/bump_version.sh" scripts/
-        git add -A && git commit -qm init
-    ) > /dev/null
-    printf '%s' "$repo"
-}
-
-tool_version() {  # tool_version <repo> <tool>
-    sed -n 's/^version = "\(.*\)"/\1/p' "$1/$2/pyproject.toml" | tr '\n' ' ' | sed 's/ $//'
-}
-
-bump() { (cd "$1" && ./scripts/bump_version.sh "$2") > /dev/null 2>&1; echo $?; }
-
-repo=$(bump_repo)
-check "a bump succeeds" 0 "$(bump "$repo" 0.7.0)"
-check "  and sets every tool, its own version line only" \
-    "0.7.0 0.2.0/0.7.0 0.2.0" \
-    "$(tool_version "$repo" jira_tool)/$(tool_version "$repo" llm_tool_common)"
-check "  in one commit" "Version 0.7.0" "$(git -C "$repo" log -1 --format=%s)"
-check "  leaving nothing behind" "" "$(git -C "$repo" status --porcelain)"
-check "0.10 is newer than 0.7" 0 "$(bump "$repo" 0.10.0)"
-check "an older version is refused" 1 "$(bump "$repo" 0.9.0)"
-check "the same version is refused" 1 "$(bump "$repo" 0.10.0)"
-check "a patch version is refused" 2 "$(bump "$repo" 0.11.1)"
-check "no version is refused" 2 "$(bump "$repo" "")"
-(cd "$repo" && echo x > f && git add f)
-check "staged changes are refused" 1 "$(bump "$repo" 0.11.0)"
-
 # --- after an install: ask about each tool's credentials once ---------------
 echo ""
 echo "credentials after an install"

@@ -1,0 +1,89 @@
+name: Release
+
+on:
+  push:
+    tags: ['release/[0-9]+.[0-9]+.[0-9]+']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-main
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.event.created && !github.event.deleted
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      tree: ${{ steps.prepare.outputs.tree }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Require the request to be on main
+        run: |
+          if [[ "$(git rev-parse "$GITHUB_REF^{commit}")" != "$(git rev-parse HEAD)" ]]; then
+            echo "::error::The request tag moved after the push."
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor HEAD origin/main; then
+            echo "::error::The requested commit is outside main."
+            exit 1
+          fi
+          if ! git show-ref --verify --quiet "refs/tags/v${GITHUB_REF_NAME#release/}" &&
+              [[ "$(git rev-parse HEAD)" != "$(git rev-parse origin/main)" ]]; then
+            echo "::error::main advanced. Request a fresh release on its current tip."
+            exit 1
+          fi
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.11'
+      - name: Prepare versions and changelogs
+        id: prepare
+        run: |
+          mkdir dist
+          python scripts/release.py "${GITHUB_REF_NAME#release/}" --prepare > dist/notes.md
+          git add -- */pyproject.toml */CHANGELOG.md
+          echo "tree=$(git write-tree)" >> "$GITHUB_OUTPUT"
+      - run: python -m pip install 'setuptools>=77' wheel pytest responses
+      - name: Build changed packages and verify the complete set of wheels
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python scripts/release_wheels.py
+          (cd dist && sha256sum *.whl versions.json > SHA256SUMS)
+      - run: make unit-test PYTHON=python
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: dist/
+          if-no-files-found: error
+          overwrite: true
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.11'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: dist
+      - name: Publish the tested tree and its wheels
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TREE: ${{ needs.build.outputs.tree }}
+        run: |
+          (cd dist && sha256sum --check SHA256SUMS)
+          bash scripts/publish_release.sh

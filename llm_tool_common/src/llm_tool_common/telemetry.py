@@ -418,13 +418,12 @@ def _payload() -> dict[str, Any]:
     from .version import published_version
 
     counters = _load_counters()
-    version = published_version()[:MAX_STR_LEN]
     tools: dict[str, Any] = {}
     for tool, entry in sorted(counters["tools"].items()):
         if tool not in TOOLS or not isinstance(entry, dict):
             continue
         tools[tool] = {
-            "version": version,
+            "version": published_version(tool)[:MAX_STR_LEN],
             "commands": entry.get("commands", {}),
             "callers": entry.get("callers", {}),
         }
@@ -646,10 +645,13 @@ def set_enabled(value: bool) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
+    from .version import VersionAction
+
     parser = argparse.ArgumentParser(
         prog="llm-tools-telemetry",
         description="Anonymous weekly usage counts for the llm tools.",
     )
+    parser.add_argument("--version", action=VersionAction)
     sub = parser.add_subparsers(dest="action", required=True)
     sub.add_parser("status", help="on/off, install ID, last send")
     sub.add_parser("show", help="the exact JSON a check-in would send")
