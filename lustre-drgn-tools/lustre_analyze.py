@@ -38,9 +38,13 @@ def load_program(
 ) -> "drgn.Program":
     """Load a vmcore into a drgn Program with Lustre debug info."""
     import drgn
+    try:
+        from .qemu_kdump import prepare_vmcore
+    except ImportError:
+        from qemu_kdump import prepare_vmcore
 
     prog = drgn.Program()
-    prog.set_core_dump(vmcore)
+    prog.set_core_dump(prepare_vmcore(vmcore, vmlinux))
 
     debug_files = [vmlinux]
     if mod_dir:
@@ -118,10 +122,7 @@ def analyze_overview(prog: "drgn.Program") -> dict[str, Any]:
     uts = prog["init_uts_ns"].name
     nr_cpus = prog["nr_cpu_ids"].value_()
 
-    thread = prog.crashed_thread()
-    task = thread.object
-
-    return {
+    result = {
         "analysis": "overview",
         "system": {
             "nodename": uts.nodename.string_().decode(),
@@ -130,12 +131,20 @@ def analyze_overview(prog: "drgn.Program") -> dict[str, Any]:
             "cpus": nr_cpus,
             "platform": str(prog.platform),
         },
-        "crashed_task": {
+    }
+    # A dump of a guest that did not panic (QEMU dump-guest-memory) has
+    # no crashed thread.
+    try:
+        thread = prog.crashed_thread()
+        task = thread.object
+        result["crashed_task"] = {
             "pid": thread.tid,
             "comm": task.comm.string_().decode(),
             "cpu": task.cpu.value_(),
-        },
-    }
+        }
+    except Exception as e:
+        result["crashed_task"] = {"error": str(e)}
+    return result
 
 
 def analyze_backtrace(prog: "drgn.Program") -> dict[str, Any]:

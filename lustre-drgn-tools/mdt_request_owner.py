@@ -56,7 +56,11 @@ def load(args):
     if args.live:
         prog.set_kernel()
     else:
-        prog.set_core_dump(args.vmcore)
+        try:
+            from .qemu_kdump import prepare_vmcore
+        except ImportError:
+            from qemu_kdump import prepare_vmcore
+        prog.set_core_dump(prepare_vmcore(args.vmcore, args.vmlinux))
     files = [args.vmlinux] if args.vmlinux else []
     for d in args.debug_dir or []:
         for pat in ("*.ko", "*.ko.debug", "*.debug"):
