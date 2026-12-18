@@ -262,6 +262,28 @@ class TestRecipesCommand:
         data = json.loads(result.output)
         assert data["recipe"] == "overview"
 
+    @patch("lustre_crash.cli.run_drgn_kernel_triage")
+    def test_recipe_passes_arch(self, mock_triage):
+        mock_triage.return_value = {}
+        result = CliRunner().invoke(main, [
+            "recipes", "overview", "--arch", "aarch64",
+            "--vmcore", "/path/to/vmcore",
+            "--vmlinux", "/path/to/vmlinux",
+        ])
+        assert result.exit_code == 0
+        assert mock_triage.call_args.kwargs["arch"] == "aarch64"
+
+    @patch("lustre_crash.cli.run_drgn_triage")
+    def test_lustre_recipe_passes_arch(self, mock_triage):
+        mock_triage.return_value = {}
+        result = CliRunner().invoke(main, [
+            "recipes", "lustre", "--arch", "x86_64", "--mod-dir", "/m",
+            "--vmcore", "/path/to/vmcore",
+            "--vmlinux", "/path/to/vmlinux",
+        ])
+        assert result.exit_code == 0
+        assert mock_triage.call_args.kwargs["arch"] == "x86_64"
+
     def test_unknown_recipe(self):
         runner = CliRunner()
         result = runner.invoke(main, ["recipes", "nonexistent"])

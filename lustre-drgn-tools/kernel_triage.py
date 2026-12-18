@@ -29,11 +29,10 @@ from drgn.helpers.linux.pid import for_each_task
 def load_program(vmcore, vmlinux):
     """Load a vmcore into a drgn Program."""
     try:
-        from .qemu_kdump import prepare_vmcore
+        from .vmcore_open import open_vmcore
     except ImportError:
-        from qemu_kdump import prepare_vmcore
-    prog = drgn.Program()
-    prog.set_core_dump(prepare_vmcore(vmcore, vmlinux))
+        from vmcore_open import open_vmcore
+    prog = open_vmcore(vmcore, vmlinux)
     exc = None
     try:
         prog.load_debug_info([vmlinux], default=True)

@@ -39,12 +39,11 @@ def load_program(
     """Load a vmcore into a drgn Program with Lustre debug info."""
     import drgn
     try:
-        from .qemu_kdump import prepare_vmcore
+        from .vmcore_open import open_vmcore
     except ImportError:
-        from qemu_kdump import prepare_vmcore
+        from vmcore_open import open_vmcore
 
-    prog = drgn.Program()
-    prog.set_core_dump(prepare_vmcore(vmcore, vmlinux))
+    prog = open_vmcore(vmcore, vmlinux)
 
     debug_files = [vmlinux]
     if mod_dir:
