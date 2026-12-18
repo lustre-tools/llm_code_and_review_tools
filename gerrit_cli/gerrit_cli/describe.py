@@ -441,6 +441,7 @@ Argument(name="--thread", description="Only the thread holding this comment id (
                     "reviewers[].is_bot", "reviewers[].owner",
                     "reviewers[].commit_author", "reviewers[].approvals",
                     "reviewers[].added_at", "reviewers[].added_by",
+                    "reviewers[].days_since_added", "reviewers[].days_quiet", "as_of",
                     "reviewers[].votes", "reviewers[].has_current_vote",
                     "reviewers[].copied_votes",
                     "reviewers[].voted_on_current_patchset",

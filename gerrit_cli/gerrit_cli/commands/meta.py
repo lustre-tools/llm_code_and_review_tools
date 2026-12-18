@@ -580,7 +580,10 @@ commit (matched by email), who may be someone else, e.g. when a bot
 uploads a person's commit. Both are also given at the top level: owner
 and commit_author ({name, email}).
 added_at and added_by say when and by whom each entered the role they
-hold now. approvals is Gerrit's per-label score on the current patchset.
+hold now. days_since_added counts days since added_at, and days_quiet days
+since the later of added_at and last_activity, both as of as_of (UTC, the
+time of the call): check a quiet rule (14 days, say) against these, not the
+prompt's date. approvals is Gerrit's per-label score on the current patchset.
 
 votes holds the non-zero votes standing on the current patchset.
 copied_votes names the ones among them last cast on an earlier patchset
