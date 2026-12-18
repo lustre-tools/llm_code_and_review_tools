@@ -1,0 +1,37 @@
+[build-system]
+requires = ["setuptools>=77.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "test-agent"
+version = "0.6.0"
+description = "Runs a Lustre test hub's jobs on ltvm VMs on this host, in the host's spare capacity"
+requires-python = ">=3.11"
+license = "MIT"
+authors = [
+    {name = "LLM Code Tools Team"}
+]
+# Also needs a working ltvm (lustre-tools/lustre-test-vms) on the host.
+dependencies = [
+    "click>=8.0.0",
+    "llm-tool-common",
+]
+
+[project.scripts]
+test-agent = "test_agent.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["test_agent*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "--strict-markers"
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "W", "F", "I", "B", "C4", "UP"]
+ignore = ["E501", "B008"]
