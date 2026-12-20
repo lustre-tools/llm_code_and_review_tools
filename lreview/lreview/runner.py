@@ -2382,4 +2382,18 @@ def update_summary(results_dir: Path, results: list[ReviewResult],
                         "posted_at": old.get("posted_at"),
                     }
 
+            # The Gerrit post `lreview post` would send, for a program
+            # that posts the review itself.
+            if (result.status in (STATUS_FINDINGS, STATUS_CLEAN)
+                    and entry["provider"] != "github"):
+                from .poster import post_name, report_post
+                try:
+                    report_post(results_dir, entry,
+                                post_name(change.slug,
+                                          artifact_tag(result.mode)))
+                except Exception as exc:  # noqa: BLE001 - an error
+                    # here would skip the save of the whole manifest
+                    _log(f"[{change.slug}] warning: could not write the "
+                         f"Gerrit post to {results_dir}: {exc}")
+
             summary[key] = entry

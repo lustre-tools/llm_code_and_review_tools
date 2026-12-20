@@ -10,6 +10,7 @@ double-post a review nor clobber each other's manifest updates.
 """
 
 import json
+import os
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -63,9 +64,17 @@ def _is_postable_clean(entry: dict) -> bool:
             and not entry.get("local"))
 
 
+def _where(entry: dict) -> str:
+    """The reviewed revision in words: its patchset, or for a local
+    review, which has none, the short SHA."""
+    if entry.get("patchset"):
+        return f"ps{entry['patchset']}"
+    return (entry.get("head_sha") or entry.get("sha") or "")[:12]
+
+
 def clean_message(entry: dict) -> str:
     kind = "light review" if entry.get("mode") == "light" else "review"
-    return f"Looks good: the {kind} found no issues in ps{entry['patchset']}."
+    return f"Looks good: the {kind} found no issues in {_where(entry)}."
 
 
 def cover_message(entry: dict, spec: Optional[dict]) -> Optional[str]:
@@ -96,6 +105,67 @@ def _validated(results_dir: Path, entry: dict, spec: Optional[dict]):
         return spec, None, []
     new_spec, held = apply_verdicts(spec, validation)
     return new_spec, cover_line(validation), held
+
+
+def _by_path(comments) -> dict:
+    """Review comments as Gerrit's {path: [comment, ...]}, from either
+    form the review JSON may use."""
+    if isinstance(comments, dict):
+        return {path: list(items) for path, items in comments.items()}
+    grouped: dict = {}
+    for comment in comments or []:
+        comment = dict(comment)
+        grouped.setdefault(comment.pop("path"), []).append(comment)
+    return grouped
+
+
+def _gerrit_post(results_dir: Path, entry: dict):
+    """(post, held findings) for a Gerrit review: see gerrit_post."""
+    # A local clean review counts as clean here, unlike in
+    # _is_postable_clean: lreview never posts it, but it reports it.
+    clean = (entry.get("status") == STATUS_CLEAN
+             and entry.get("provider") != "github")
+    spec = (None if clean
+            else json.loads((results_dir / entry["json"]).read_text()))
+    message = cover_message(entry, spec)
+    spec, line, held = _validated(results_dir, entry, spec)
+    if line:
+        message = f"{message}\n\n{line}" if message else line
+    comments = _by_path(spec.get("comments")) if spec else {}
+    return {"message": message or "", "comments": comments}, held
+
+
+def gerrit_post(results_dir: Path, entry: dict) -> dict:
+    """The message and comments that `lreview post` gives
+    gerrit_cli's CodeReviewer.post_review for a review, clean or with
+    findings, local or not: {"message": str, "comments": {path:
+    [comment, ...]}}.  It is not the REST payload: post_review adds the
+    prefix and the tag, sends the message as a patchset-level comment,
+    marks a comment with no "unresolved" unresolved, and moves a
+    comment on a file the revision does not list to the patchset
+    level."""
+    return _gerrit_post(results_dir, entry)[0]
+
+
+def post_name(slug: str, tag: str) -> str:
+    """The results-dir file that holds a review's Gerrit post."""
+    return f"gerrit-post-{slug}{tag}.json"
+
+
+def report_post(results_dir: Path, entry: dict, name: str) -> None:
+    """Write the entry's gerrit_post to results_dir/name and record the
+    name as entry["post"].  A post that cannot be built or written
+    leaves no "post" key."""
+    entry.pop("post", None)
+    post = gerrit_post(results_dir, entry)
+    dest = results_dir / name
+    tmp = dest.with_name(f".{name}.{os.getpid()}.tmp")
+    try:
+        tmp.write_text(json.dumps(post, indent=2) + "\n")
+        os.replace(tmp, dest)
+    finally:
+        tmp.unlink(missing_ok=True)
+    entry["post"] = name
 
 
 def _post_verdicts(results_dir: Path, entry: dict, dry_run: bool = False):
@@ -255,12 +325,7 @@ def _post_one(results_dir: Path, entry: dict, prefix: Optional[str]):
 
     prefix = resolve_prefix(prefix, entry)
 
-    spec = (None if _is_postable_clean(entry)
-            else json.loads((results_dir / entry["json"]).read_text()))
-    message = cover_message(entry, spec)
-    spec, line, held = _validated(results_dir, entry, spec)
-    if line:
-        message = f"{message}\n\n{line}" if message else line
+    post, held = _gerrit_post(results_dir, entry)
 
     # Post to the Gerrit host the change was reviewed from, not
     # whatever $GERRIT_URL happens to point at.
@@ -271,8 +336,8 @@ def _post_one(results_dir: Path, entry: dict, prefix: Optional[str]):
 
     result = reviewer.post_review(
         change_number=entry["number"],
-        comments=spec.get("comments") if spec else None,
-        message=message,
+        comments=post["comments"] or None,
+        message=post["message"] or None,
         # posting metadata is lreview's, whatever the agent wrote into
         # its JSON: the review must not vote (review-prompts
         # gerrit-review.md), and the tag marks the comments as automation
@@ -282,10 +347,10 @@ def _post_one(results_dir: Path, entry: dict, prefix: Optional[str]):
         tag=DEFAULT_TAG,
     )
     if result.success:
-        detail = (f"no-issues message on ps{entry['patchset']}"
-                  if spec is None else
+        detail = (f"no-issues message on {_where(entry)}"
+                  if _is_postable_clean(entry) else
                   f"{result.comments_posted} comment(s) on "
-                  f"ps{entry['patchset']}")
+                  f"{_where(entry)}")
         if held:
             detail += f", {len(held)} finding(s) held back"
         detail += _private_detail(results_dir, entry)
@@ -336,19 +401,13 @@ def _post_github(results_dir: Path, entry: dict, prefix: Optional[str]):
 def _would_post_detail(results_dir: Path, entry: dict) -> str:
     """Describe what a real post would send, without contacting anyone."""
     if _is_postable_clean(entry):
-        return f"no-issues message on ps{entry['patchset']}"
-    spec = json.loads((results_dir / entry["json"]).read_text())
+        return f"no-issues message on {_where(entry)}"
     if entry.get("provider") == "github":
+        spec = json.loads((results_dir / entry["json"]).read_text())
         return _github_review(spec, entry["head_sha"], None)[1]
-    spec, _line, held = _validated(results_dir, entry, spec)
-    comments = spec.get("comments") or {}
-    if isinstance(comments, dict):
-        count = sum(len(v) for v in comments.values())
-    else:
-        count = len(comments)
-    where = (f"ps{entry['patchset']}" if entry.get("patchset")
-             else entry.get("head_sha", "")[:12])
-    detail = f"{count} comment(s) on {where}"
+    post, held = _gerrit_post(results_dir, entry)
+    count = sum(len(v) for v in post["comments"].values())
+    detail = f"{count} comment(s) on {_where(entry)}"
     if held:
         detail += f", {len(held)} finding(s) held back"
     return detail + _private_detail(results_dir, entry)

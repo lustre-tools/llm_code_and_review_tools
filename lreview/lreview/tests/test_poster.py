@@ -509,3 +509,79 @@ class TestCleanReviews:
         assert [o.status for o in outcomes] == ["skipped", "skipped"]
         assert "status is 'failed'" in outcomes[1].detail
         reviewer.post_review.assert_not_called()
+
+
+class TestGerritPost:
+    """gerrit_post is what a real post sends, so a program that posts
+    the review itself can send the same."""
+
+    def test_findings(self, results_dir):
+        from lreview.poster import gerrit_post
+        entry = load_summary(results_dir)["101"]
+        assert gerrit_post(results_dir, entry) == {
+            "message": "Some concerns.",
+            "comments": REVIEW_SPEC["comments"]}
+
+    def test_flat_comments_are_grouped_by_path(self, results_dir):
+        from lreview.poster import gerrit_post
+        (results_dir / "gerrit-review-101_ps4.json").write_text(json.dumps(
+            {"message": "m", "comments": [
+                {"path": "a.c", "line": 1, "message": "x"},
+                {"path": "b.c", "line": 2, "message": "y"},
+                {"path": "a.c", "line": 3, "message": "z"}]}))
+        entry = load_summary(results_dir)["101"]
+        assert gerrit_post(results_dir, entry)["comments"] == {
+            "a.c": [{"line": 1, "message": "x"},
+                    {"line": 3, "message": "z"}],
+            "b.c": [{"line": 2, "message": "y"}]}
+
+    def test_clean_gerrit(self, results_dir):
+        from lreview.poster import gerrit_post
+        entry = load_summary(results_dir)["102"]
+        assert gerrit_post(results_dir, entry) == {
+            "message": "Looks good: the review found no issues in ps1.",
+            "comments": {}}
+
+    def test_clean_local_names_the_sha(self, results_dir):
+        from lreview.poster import gerrit_post
+        entry = {"number": None, "local": True, "status": "clean",
+                 "provider": "local", "sha": "d" * 40,
+                 "head_sha": "d" * 40, "patchset": None, "json": None}
+        assert gerrit_post(results_dir, entry) == {
+            "message": "Looks good: the review found no issues in "
+                       + "d" * 12 + ".",
+            "comments": {}}
+
+    def test_findings_local(self, results_dir):
+        from lreview.poster import gerrit_post
+        entry = {"number": None, "local": True, "status": "findings",
+                 "provider": "local", "sha": "d" * 40, "patchset": None,
+                 "json": "gerrit-review-101_ps4.json"}
+        assert gerrit_post(results_dir, entry)["comments"] == \
+            REVIEW_SPEC["comments"]
+
+    @pytest.mark.parametrize("key", ["101", "102"])
+    def test_post_sends_the_same(self, results_dir, key):
+        from lreview.poster import gerrit_post
+        entry = dict(load_summary(results_dir)[key], memory_reviews=3)
+        summary = load_summary(results_dir)
+        summary[key] = entry
+        (results_dir / "summary.json").write_text(json.dumps(summary))
+        expected = gerrit_post(results_dir, entry)
+        reviewer = _mock_reviewer()
+        p_rev, p_client = _patched(reviewer)
+        with p_rev, p_client:
+            post_results(results_dir, changes=[key], prefix="")
+        kwargs = reviewer.post_review.call_args[1]
+        assert kwargs["message"] == expected["message"]
+        assert (kwargs["comments"] or {}) == expected["comments"]
+
+    def test_report_post_writes_the_file(self, results_dir):
+        from lreview.poster import gerrit_post, post_name, report_post
+        entry = load_summary(results_dir)["101"]
+        name = post_name("101_ps4", "")
+        assert name == "gerrit-post-101_ps4.json"
+        report_post(results_dir, entry, name)
+        assert entry["post"] == name
+        assert json.loads((results_dir / name).read_text()) == \
+            gerrit_post(results_dir, entry)

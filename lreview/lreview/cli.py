@@ -1470,6 +1470,15 @@ def cmd_validate(args) -> int:
                         now.get("sha") == entries[key]["sha"]:
                     publish_validation(results_dir, config.run_dir, record)
                     now["validation"] = record
+                    if now.get("post"):
+                        # The verdicts change what a post sends.
+                        from .poster import report_post
+                        try:
+                            report_post(results_dir, now, now["post"])
+                        except Exception as exc:  # noqa: BLE001 -
+                            # the manifest must still be saved
+                            print(f"warning: could not rewrite "
+                                  f"{now['post']}: {exc}")
 
     print("\n=== Validation summary ===")
     failed = 0
