@@ -808,10 +808,29 @@ def remote_argv(remote, argv, args, worktree_here=True):
     return ssh_argv(remote, shlex.join([*shlex.split(cmd), *argv]))
 
 
+def _version():
+    # patchmap runs on hosts without llm-tool-common.
+    from importlib import metadata
+    from pathlib import Path
+
+    project = Path(__file__).resolve().parents[1] / "pyproject.toml"
+    if project.is_file() and project.parent.name == "patchmap":
+        return tomllib.loads(project.read_text())["project"]["version"]
+    try:
+        return metadata.version("patchmap")
+    except metadata.PackageNotFoundError:
+        try:
+            from llm_tool_common.version import bundled_version
+        except ImportError:
+            return "dev"
+        return bundled_version("patchmap", "dev")
+
+
 def build_parser():
     p = argparse.ArgumentParser(
         prog="patchmap", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
+    p.add_argument("--version", action="version", version=f"%(prog)s {_version()}")
     p.add_argument("--on", metavar="HOST", help="run the command on HOST (a [remotes] name, or an ssh destination)")
     sub = p.add_subparsers(dest="cmd", required=True)
     s = sub.add_parser("set", help="add or update a row (found by patch, dir or branch)")

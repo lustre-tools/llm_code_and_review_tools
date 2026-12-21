@@ -420,10 +420,13 @@ def _set(enabled: bool, file: str | None) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
+    from .version import VersionAction
+
     parser = argparse.ArgumentParser(
         prog="llm-tools-timing",
         description="Local timing of jira, gerrit and the other tools' runs.",
     )
+    parser.add_argument("--version", action=VersionAction)
     sub = parser.add_subparsers(dest="action", required=True)
     sub.add_parser("status", help="on/off and where it records")
     on = sub.add_parser("on", help="record every run")

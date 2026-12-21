@@ -19,14 +19,29 @@ Examples:
 
 import argparse
 import importlib.metadata
+import importlib.util
 import json
+import re
 import sys
 import textwrap
+from pathlib import Path
 
 try:
     _ver = importlib.metadata.version("lustre-drgn-tools")
 except importlib.metadata.PackageNotFoundError:
-    _ver = "dev"
+    try:
+        from llm_tool_common.version import bundled_version
+    except ImportError:
+        _ver = "dev"
+    else:
+        _ver = bundled_version("lustre-drgn-tools", "dev")
+
+# An editable install may predate the last pull. Support Python 3.8 without tomllib.
+_project = Path(__file__).with_name("pyproject.toml")
+if _project.is_file():
+    _match = re.search(r'^version = "([^"]+)"$', _project.read_text(), re.M)
+    if _match:
+        _ver = _match.group(1)
 
 # ── Command registry ─────────────────────────────────────────
 
@@ -433,6 +448,9 @@ def main():
     if cmd in COMMANDS or cmd == "multi":
         if not args.vmcore or not args.vmlinux:
             parser.error("--vmcore and --vmlinux are required")
+        if importlib.util.find_spec("drgn") is None:
+            parser.error("vmcore analysis requires drgn. On Linux, install drgn with "
+                         "'python -m pip install drgn' or use the wheel's [drgn] extra.")
 
     if cmd == "multi":
         cmds_to_run = args.rest
@@ -446,7 +464,7 @@ def main():
             print_command_list()
             return
 
-        from lustre_analyze import load_program
+        load_program = import_module("lustre_analyze").load_program
 
         prog = load_program(args.vmcore, args.vmlinux,
                             args.mod_dir, args.debug_dir)
@@ -485,7 +503,7 @@ def main():
     if args.pretty:
         os.environ["LUSTRE_DRGN_PRETTY"] = "1"
 
-    from lustre_analyze import load_program
+    load_program = import_module("lustre_analyze").load_program
 
     prog = load_program(args.vmcore, args.vmlinux,
                         args.mod_dir, args.debug_dir)

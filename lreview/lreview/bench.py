@@ -199,7 +199,7 @@ def environment(config, cases_path: Path = CASES_PATH) -> dict:
         except (OSError, subprocess.TimeoutExpired):
             return None
     return {
-        "lreview": repo_version(),
+        "lreview": repo_version("lreview"),
         "agent": config.agent,
         "agent_version": version([config.agent, "--version"]),
         "model": config.model, "effort": config.effort, "mode": config.mode,

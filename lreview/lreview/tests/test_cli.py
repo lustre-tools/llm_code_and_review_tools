@@ -353,7 +353,7 @@ class TestVersion:
         with pytest.raises(SystemExit) as exc:
             build_parser().parse_args(["--version"])
         assert exc.value.code == 0
-        assert capsys.readouterr().out == f"lreview {repo_version()}\n"
+        assert capsys.readouterr().out == f"lreview {repo_version('lreview')}\n"
 
 
 class TestCmdPost:

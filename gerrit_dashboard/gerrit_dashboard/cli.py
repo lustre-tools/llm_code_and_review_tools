@@ -7,6 +7,7 @@ import logging
 import sys
 from pathlib import Path
 
+from . import __version__
 from .app import AppState, create_app, refresh_once
 from .config import COMMUNITY_PROJECTS, Config
 from .fetcher import GerritFetcher
@@ -34,6 +35,7 @@ def main(argv: list[str] | None = None) -> int:
         prog="gerrit-dashboard",
         description="Per-user Gerrit attention dashboards (read-only against Gerrit).",
     )
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     p_serve = sub.add_parser("serve", help="run the web dashboard")

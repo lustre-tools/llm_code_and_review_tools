@@ -5,7 +5,7 @@ from pathlib import Path
 
 
 def _version() -> str:
-    # pyproject.toml is the single source (`make bump` sets it), so a
+    # pyproject.toml is the single source of the release number, so a
     # checkout or editable install reads it directly: installed metadata
     # would keep the version from the last `pip install`.
     pyproject = Path(__file__).resolve().parent.parent / "pyproject.toml"
@@ -18,8 +18,12 @@ def _version() -> str:
     except OSError:
         pass
     try:
-        from importlib.metadata import version
-        return version("gerrit-dashboard")
+        from importlib.metadata import PackageNotFoundError, version
+        try:
+            return version("gerrit-dashboard")
+        except PackageNotFoundError:
+            from llm_tool_common.version import bundled_version
+            return bundled_version("gerrit-dashboard")
     except Exception:  # noqa: BLE001 - never fail an import over a label
         return "unknown"
 

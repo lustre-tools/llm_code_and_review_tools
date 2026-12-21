@@ -239,6 +239,7 @@ def _detect_error(output: str) -> str:
 def _find_drgn_tools_dir() -> str | None:
     """Locate the lustre-drgn-tools directory."""
     candidates = [
+        Path(__file__).resolve().parents[1] / "lustre_drgn_tools",  # release wheel
         Path.home() / "llm_code_and_review_tools" / "lustre-drgn-tools",
         Path(__file__).parent.parent.parent / "lustre-drgn-tools",
     ]
