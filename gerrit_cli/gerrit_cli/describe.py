@@ -482,7 +482,7 @@ Argument(name="--thread", description="Only the thread holding this comment id (
                 output_fields=[
                     "change_number", "project", "branch", "subject", "owner",
                     "commit_author", "repo", "ref", "window_months",
-                    "commits_examined", "paths", "paths_without_history",
+                    "commits_examined", "paths", "paths_without_history", "hint",
                     "count", "total_candidates", "fixes", "master_change",
                     "ports", "email_domains",
                     "domain_unchecked",

@@ -22,6 +22,7 @@ from .reviewers import commit_author
 REVIEW_WEIGHT = 2
 AUTHOR_WEIGHT = 1
 
+_CHANGE_ID = re.compile(r"^Change-Id:\s*(I[0-9a-f]{40})\s*$", re.M)
 _TRAILER = re.compile(r"^\s*Reviewed-by:\s*(.*?)\s*<([^<>\s]+)>\s*$",
                       re.IGNORECASE | re.MULTILINE)
 _RS, _US = "\x1e", "\x1f"
@@ -114,6 +115,12 @@ class Identities:
         return None
 
 
+def change_id(message):
+    """The last Change-Id trailer in a commit message, or None."""
+    found = _CHANGE_ID.findall(message or "")
+    return found[-1] if found else None
+
+
 def git_history(repo, ref, paths, months):
     """[{hash, name, email, date, reviewers: [(name, email)], files}] for
     the non-merge commits on ref within the window touching paths."""
@@ -138,6 +145,7 @@ def git_history(repo, ref, paths, months):
             "hash": sha, "name": name, "email": email, "date": date,
             "reviewers": _TRAILER.findall(body),
             "files": [line for line in rest.splitlines() if line.strip()],
+            "change_id": change_id(body),
         })
     return commits
 
@@ -779,7 +787,11 @@ def cmd_reviewer_candidates(args):
             data["widened_from"] = months
             months = widen_to
             commits, candidates, excluded, unchecked = ranked(months, False)
-        known = {f for c in commits for f in c["files"]}
+        # fb-e751a4940cb0: at --ref HEAD the change's own commit is in
+        # the log, and a file it adds looked as if it had history.
+        own = change_id(message)
+        known = {f for c in commits if not own or c["change_id"] != own
+                 for f in c["files"]}
         total = len(candidates)
         if domains:
             data["email_domains"] = domains
@@ -845,12 +857,24 @@ def cmd_reviewer_candidates(args):
         data["maintainers"] = mark_maintainers(
             maintainers, candidates, excluded, on_change,
             data.get("held_omitted") or [])
+        hint = None
+        if not data["eligible"]:
+            # fb-e751a4940cb0, fb-c7ec6fc880f6: a change that only adds
+            # files (a new test) has no history to rank.
+            hint = ("No eligible reviewer in the history of these files"
+                    + (" (paths_without_history has the files with none)"
+                       if data["paths_without_history"] else "")
+                    + ". Retry with --path on the code the change exercises "
+                    "(for a new test, the source it drives), or widen "
+                    "--months.")
         if getattr(args, "summary", False):
             data = summary_data(data, on_change)
         elif getattr(args, "table", False):
             data = table_data(data, on_change)
         elif getattr(args, "compact", False):
             data = compact_data(data, on_change)
+        if hint:
+            data["hint"] = hint
         output_success(data, command, pretty)
         sys.exit(ExitCode.SUCCESS)
     except ValueError as e:
