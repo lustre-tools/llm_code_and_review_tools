@@ -341,13 +341,21 @@ Also installed from this repo:
   maps trackers and ticket prefixes to the URLs `show` prints.
   `PATCHMAP_REMOTE` (opt-in) runs it
   against a map on another host over ssh.
+- `test-agent`: lends a host's spare capacity to a Lustre test hub.  It
+  claims baseline jobs (a configuration, suites and a Lustre commit, all
+  validated; never a command), runs each as an ltvm cluster on this host
+  while memory and disk allow -- keeping one VM's worth free for the
+  owner unless `--dedicated` -- and uploads every subtest result.  Needs
+  a working ltvm and a per-host token from the hub's operator
+  (`test-agent setup`); runs as a systemd --user / launchd service.  See
+  `test_agent/README.md`.
 
 ## Claude skills
 
 `skills/` holds task-shaped skills for these tools --
 `lustre-ci-triage`, `gerrit-patch-workflow`, `lreview-spin-cycle`,
 `lustre-crash-triage`, `jira-bug-research`, `lustre-debug-logs`,
-`pw-cli`, `release-priority`, `patchmap`. `./install.sh` links them
+`pw-cli`, `release-priority`, `patchmap`, `test-agent`. `./install.sh` links them
 into `~/.claude/skills`; `--skills` does only that, `--no-skills`
 skips it. They are symlinks, so edits in this checkout take effect
 immediately -- edit the skill here, not the copy in `~/.claude`.
