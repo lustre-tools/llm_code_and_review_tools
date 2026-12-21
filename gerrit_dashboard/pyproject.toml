@@ -29,7 +29,8 @@ gdash = "gerrit_dashboard.cli:main"
 include = ["gerrit_dashboard*"]
 
 [tool.setuptools.package-data]
-gerrit_dashboard = ["templates/*.html", "templates/classic/*.html", "static/tlc/*/*", "static/tlc/*.md"]
+gerrit_dashboard = ["templates/*.html", "templates/classic/*.html", "static/tlc/*/*", "static/tlc/*.md",
+                    "static/timeline/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

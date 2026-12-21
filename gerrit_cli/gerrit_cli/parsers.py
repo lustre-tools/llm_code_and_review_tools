@@ -930,6 +930,11 @@ def add_reviewer_candidates_parser(subparsers):
                         help="Candidates to list, 0 for all (default: 10)")
     parser.add_argument("--exclude", action="append", metavar="NAME_OR_EMAIL",
                         help="Leave this person out too (repeatable)")
+    parser.add_argument("--gatekeeper", action="append", metavar="NAME_OR_EMAIL",
+                        help="Hold this person as the gatekeeper who lands "
+                             "the commits, in every window (repeatable). "
+                             "Any use turns off the guess that holds whoever "
+                             "has a Reviewed-by on 80%% of the commits")
     parser.add_argument("--email-domain", action="append", metavar="DOMAIN",
                         help="Keep only people whose Gerrit account's "
                              "preferred email is in DOMAIN (exact, case "

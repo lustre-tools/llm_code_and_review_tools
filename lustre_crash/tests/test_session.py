@@ -12,6 +12,7 @@ from lustre_crash.session import (
     _detect_error,
     _split_on_sentinels,
     find_crash_binary,
+    run_drgn_kernel_triage,
     run_session,
 )
 
@@ -420,3 +421,23 @@ class TestDataclasses:
         assert sr.init_output == ""
         assert sr.crash_stderr == ""
         assert sr.return_code == 0
+
+
+class TestDrgnScriptArch:
+    """The architecture reaches the drgn scripts through the environment."""
+
+    @patch("lustre_crash.session.subprocess.run")
+    def test_arch_sets_env(self, mock_run):
+        mock_run.return_value = subprocess.CompletedProcess(
+            args=[], returncode=0, stdout="{}", stderr="")
+        run_drgn_kernel_triage("/c", "/v", ["overview"], arch="aarch64")
+        env = mock_run.call_args.kwargs["env"]
+        assert env["LUSTRE_CRASH_ARCH"] == "aarch64"
+        assert env["PATH"] == os.environ["PATH"]
+
+    @patch("lustre_crash.session.subprocess.run")
+    def test_no_arch_inherits_env(self, mock_run):
+        mock_run.return_value = subprocess.CompletedProcess(
+            args=[], returncode=0, stdout="{}", stderr="")
+        run_drgn_kernel_triage("/c", "/v", ["overview"])
+        assert mock_run.call_args.kwargs["env"] is None

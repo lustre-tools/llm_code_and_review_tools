@@ -531,3 +531,41 @@ def test_summary_of_thirty_people_fits_in_about_two_kb():
     # About 120 bytes a person: ~1.2 KB at the default --limit 10.
     assert len(json.dumps(out)) < 4000
     assert len(json.dumps(out)) < len(json.dumps(data)) / 5
+
+
+def test_a_named_gatekeeper_is_held_and_turns_the_guess_off():
+    named = {"name": "Few", "score": 6, "reviewed": 3, "review_share": 0.1,
+             "gatekeeper": True}
+    oleg = {"name": "Oleg Drokin", "score": 422, "reviewed": 207,
+            "review_share": 0.96}
+    balance([named, oleg], guess_gatekeeper=False)
+    assert named["hold"] == ["named as the gatekeeper who lands the commits"]
+    assert oleg["hold"] is None
+
+
+def test_rank_candidates_marks_a_named_gatekeeper_by_email_or_name():
+    from gerrit_cli.commands.reviewer_candidates import rank_candidates
+    commits = [{"name": n, "email": e, "date": "2026-01-01", "files": ["a.c"],
+                "reviewers": [("Gate Keeper", "gate@example.com")]}
+               for n, e in (("A", "a@example.com"), ("B", "b@example.com"))]
+    for who in ("gate@example.com", "Gate Keeper"):
+        found, _ = rank_candidates(commits, gatekeepers=[(who, who)])
+        marks = {c["name"]: c.get("gatekeeper") for c in found}
+        assert marks["Gate Keeper"] is True
+        assert not marks["A"]
+
+
+def test_a_listed_maintainer_is_not_held_as_the_gatekeeper():
+    maintainers = [{"name": "Oleg Drokin", "email": "green@example.com"}]
+    guessed = {"name": "Oleg Drokin", "email": "green@example.com",
+               "score": 422, "reviewed": 207, "review_share": 0.96}
+    named = {"name": "Gate", "email": "gate@example.com", "score": 6,
+             "reviewed": 3, "review_share": 0.1, "gatekeeper": True,
+             "aliases": {"names": ["Gate"], "emails": ["g@example.com"]}}
+    other = {"name": "Other", "email": "o@example.com", "score": 5,
+             "reviewed": 20, "review_share": 0.9, "gatekeeper": True}
+    balance([guessed, named, other], maintainers=maintainers + [
+        {"name": "G", "email": "g@example.com"}])
+    assert guessed["hold"] is None
+    assert named["hold"] is None
+    assert other["hold"] == ["named as the gatekeeper who lands the commits"]

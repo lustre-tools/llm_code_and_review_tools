@@ -22,6 +22,7 @@ from .reviewers import commit_author
 REVIEW_WEIGHT = 2
 AUTHOR_WEIGHT = 1
 
+_CHANGE_ID = re.compile(r"^Change-Id:\s*(I[0-9a-f]{40})\s*$", re.M)
 _TRAILER = re.compile(r"^\s*Reviewed-by:\s*(.*?)\s*<([^<>\s]+)>\s*$",
                       re.IGNORECASE | re.MULTILINE)
 _RS, _US = "\x1e", "\x1f"
@@ -114,6 +115,12 @@ class Identities:
         return None
 
 
+def change_id(message):
+    """The last Change-Id trailer in a commit message, or None."""
+    found = _CHANGE_ID.findall(message or "")
+    return found[-1] if found else None
+
+
 def git_history(repo, ref, paths, months):
     """[{hash, name, email, date, reviewers: [(name, email)], files}] for
     the non-merge commits on ref within the window touching paths."""
@@ -138,6 +145,7 @@ def git_history(repo, ref, paths, months):
             "hash": sha, "name": name, "email": email, "date": date,
             "reviewers": _TRAILER.findall(body),
             "files": [line for line in rest.splitlines() if line.strip()],
+            "change_id": change_id(body),
         })
     return commits
 
@@ -198,7 +206,33 @@ def _bot(name, email):
     return is_bot_participant({"name": name, "username": (email or "").split("@")[0]})
 
 
-def rank_candidates(commits, exclude=(), on_change=None, fixes=()):
+# Marked people come first, in this order: a reviewer of another port of
+# the change, then the master change's author or reviewer, then a fixes
+# author.  The marks only reorder; exclusions and holds still apply.
+PREFER = ("ports", "master", "fixes")
+
+
+def _merge_mark(into, fields):
+    """Add one mark's fields to a person's: ports lists join, port_waiting
+    adds up, and master "author" wins over "reviewer"."""
+    for key, value in fields.items():
+        if key == "ports":
+            into["ports"] = sorted(set(into.get("ports", [])) | set(value))
+        elif key == "port_waiting":
+            into[key] = into.get(key, 0) + value
+        elif key == "master" and into.get("master") == "author":
+            continue
+        else:
+            into[key] = value
+
+
+def prefer_key(entry):
+    """Sort key part: the marked people first, in PREFER order."""
+    return tuple(not entry.get(mark) for mark in PREFER)
+
+
+def rank_candidates(commits, exclude=(), on_change=None, fixes=(),
+                    gatekeepers=(), marked=()):
     """Tally reviews and authorship per person and file, then rank.
 
     exclude: [(name, email, reason)] people left out (owner, author).
@@ -207,6 +241,11 @@ def rank_candidates(commits, exclude=(), on_change=None, fixes=()):
     fixes: [(name, email)] authors of the commits the change fixes: put
     first and marked fixes, even with no history on the files; an
     exclusion still applies to them.
+    gatekeepers: [(name, email)] people the caller names as the gatekeeper
+    who lands the commits: marked gatekeeper, in every window.
+    marked: [(name, email, fields)] people to mark with fields (see
+    reviewer_ports.port_marks) and put first in PREFER order, also with
+    no history on the files, as fixes authors are.
     Returns (candidates, excluded), each ranked by score.
     """
     ids = Identities()
@@ -218,8 +257,12 @@ def rank_candidates(commits, exclude=(), on_change=None, fixes=()):
             ids.add(name, email)
             for path in commit["files"]:
                 events.append((name, email, kind, path, commit["date"]))
+    marked = [(name, email, {"fixes": True}) for name, email in fixes] + [
+        (name, email, dict(fields)) for name, email, fields in marked]
     # Before any root is used as a key: adding an identity can merge two.
-    for name, email in fixes:
+    for name, email, _fields in marked:
+        ids.add(name, email)
+    for name, email in gatekeepers:
         ids.add(name, email)
 
     people = {}
@@ -249,10 +292,10 @@ def rank_candidates(commits, exclude=(), on_change=None, fixes=()):
                 seen.add((root, kind))
                 people[root]["count_" + kind] += 1
 
-    fixes_roots = set()
-    for name, email in fixes:
+    marks = {}
+    for name, email, fields in marked:
         root = ids.lookup(name, email)
-        fixes_roots.add(root)
+        _merge_mark(marks.setdefault(root, {}), fields)
         if root not in people:  # no history on these files in the window
             people[root] = {
                 "names": Counter({name: 1}),
@@ -267,6 +310,7 @@ def rank_candidates(commits, exclude=(), on_change=None, fixes=()):
         root = ids.lookup(name, email)
         if root is not None:
             excluded_roots.setdefault(root, reason)
+    gatekeeper_roots = {ids.lookup(name, email) for name, email in gatekeepers}
     roles = {}
     for name, email, role in on_change or ():
         root = ids.lookup(name, email)
@@ -298,8 +342,9 @@ def rank_candidates(commits, exclude=(), on_change=None, fixes=()):
             "files": files,
             "on_change": roles.get(root),
         }
-        if root in fixes_roots:
-            entry["fixes"] = True
+        entry.update(marks.get(root, {}))
+        if root in gatekeeper_roots:
+            entry["gatekeeper"] = True
         names = sorted(person["names"])
         emails = sorted(person["emails"])
         if len(names) > 1 or len(emails) > 1:
@@ -312,7 +357,7 @@ def rank_candidates(commits, exclude=(), on_change=None, fixes=()):
 
     def order(entry):
         latest = max(entry["last_reviewed"] or "", entry["last_authored"] or "")
-        return (not entry.get("fixes"), -entry["score"], -entry["file_count"],
+        return (*prefer_key(entry), -entry["score"], -entry["file_count"],
                 -int(latest.replace("-", "") or 0), entry["name"])
 
     return sorted(candidates, key=order), sorted(excluded, key=order)
@@ -366,6 +411,9 @@ def compact_candidate(entry):
     for flag in ("fixes", "newcomer", "inactive", "maintainer"):
         if entry.get(flag):
             out[flag] = True
+    for key in ("master", "ports", "port_waiting"):
+        if entry.get(key):
+            out[key] = entry[key]
     if entry.get("add_as"):
         out["add_as"] = entry["add_as"]
     if entry.get("account_id") is None:
@@ -404,15 +452,16 @@ def compact_data(data, on_change):
         "change_number", "subject", "owner", "commit_author", "order",
         "order_rule", "eligible", "asked_by", "window_months",
         "widened_from", "paths_without_history", "count", "total_candidates",
-        "held_omitted", "maintainers_file", "fixes", "email_domains",
-        "domain_unchecked")
+        "held_omitted", "maintainers_file", "fixes", "master_change",
+        "ports", "email_domains", "domain_unchecked")
         if key in data}
     out["on_change"] = [{"name": name, "email": email or None, "role": role}
                         for name, email, role in on_change]
     out["candidates"] = [compact_candidate(c) for c in data["candidates"]]
     out["excluded"] = [{"name": e.get("name"), "email": e.get("email"),
                         "reason": e.get("reason"),
-                        **({"fixes": True} if e.get("fixes") else {}),
+                        **{k: e[k] for k in ("fixes", "master", "ports")
+                           if e.get(k)},
                         **({"account_email": e["account_email"]}
                            if "account_email" in e else {})}
                        for e in data["excluded"]]
@@ -423,8 +472,11 @@ def compact_data(data, on_change):
 
 TABLE_COLUMNS = ("# name <email> status senior files_rev last_rev rev12m "
                  "[bal waiting votes asked/answered/pending]; status "
-                 "ends in maintainer for someone MAINTAINERS names, and "
-                 "fixes for the author of a commit the change fixes")
+                 "ends in maintainer for someone MAINTAINERS names, "
+                 "fixes for the author of a commit the change fixes, "
+                 "master:author or master:reviewer for the master change "
+                 "of a port, and port:N,... for a reviewer of another "
+                 "port")
 
 MAINTAINER_COLUMNS = ("name <email> R|M where [sections]: where is "
                       "rank:N in rows, on_change:ROLE, excluded:REASON, "
@@ -469,7 +521,7 @@ def table_row(rank, entry):
     else:
         status = "eligible"
     marks = [m for m in ("fixes", "newcomer", "inactive", "maintainer")
-             if entry.get(m)]
+             if entry.get(m)] + port_mark_text(entry)
     if "load" in entry and entry.get("account_id") is None:
         marks.append("no_account")   # fb-40c0a2b9cdb5: load and holds unknown
     if marks:
@@ -489,6 +541,34 @@ def table_row(rank, entry):
         a = entry["asked"] or {}
         row += (f" {a.get('asked')}/{a.get('answered')}/{a.get('pending')}")
     return row
+
+
+def port_mark_text(entry):
+    """["master:author"|"master:reviewer", "port:N,M"] for the marks
+    a port gets, as --table and --summary print them."""
+    out = []
+    if entry.get("master"):
+        out.append(f"master:{entry['master']}")
+    if entry.get("ports"):
+        out.append("port:" + ",".join(str(n) for n in entry["ports"]))
+    return out
+
+
+def port_lines(data):
+    """{master_change, ports} as short text for --summary: the master
+    change, and per other port its reviewers with their votes."""
+    out = {}
+    master = data.get("master_change")
+    if master:
+        out["master_change"] = (f"{master['number']} {master['branch']} "
+                                f"{master['status']}")
+    if "ports" in data:
+        out["ports"] = [
+            f"{p['number']} {p['project']} {p['branch']} {p['status']}: "
+            + (", ".join(f"{r['name']}({r['vote']:+d})" if r["vote"]
+                         else r["name"] for r in p["reviewers"]) or "-")
+            for p in data["ports"]]
+    return out
 
 
 def table_data(data, on_change):
@@ -538,7 +618,7 @@ def summary_row(entry, rank=None):
     if entry.get("asked"):
         row += f" pending={_number(entry['asked'].get('pending'))}"
     marks = [m for m in ("senior", "fixes", "newcomer", "inactive",
-                         "maintainer") if entry.get(m)]
+                         "maintainer") if entry.get(m)] + port_mark_text(entry)
     if account is None and "load" in entry:
         marks.append("no_account")   # load and holds unknown
     if marks:
@@ -562,6 +642,7 @@ def summary_data(data, on_change):
         "email_domains", "domain_unchecked") if key in data}
     if data.get("paths_without_history"):
         out["paths_without_history"] = data["paths_without_history"]
+    out.update(port_lines(data))
     candidates = data["candidates"]
     eligible = [c for c in candidates
                 if not c.get("hold") and not c.get("on_change")]
@@ -659,11 +740,23 @@ def cmd_reviewer_candidates(args):
             if client is None:
                 client = _cli().GerritCommentsClient()
         accounts = {}
+        gatekeepers = [(g, g) for g in (getattr(args, "gatekeeper", None) or [])]
         fixes = []
         if getattr(args, "fixes", False):
             data["fixes"] = fixes_authors(repo, message)
             fixes = [(f["name"], f["email"]) for f in data["fixes"]
                      if f["found"]]
+        marked = []
+        if args.url:
+            # A port names its master change in a Lustre-change: trailer;
+            # without one, Gerrit is not searched.
+            from .reviewer_ports import port_context, port_marks
+            master, ports = port_context(client, message, change_number)
+            if master is not None:
+                data["master_change"] = master
+                data["ports"] = ports
+                marked = port_marks(master, ports, {
+                    g.lower() for g in getattr(args, "gatekeeper", None) or []})
 
         def ranked(months, may_widen):
             """(commits, candidates, excluded, unchecked) for the window.
@@ -672,7 +765,7 @@ def cmd_reviewer_candidates(args):
             WIDEN_BELOW people not on the change are kept."""
             commits = git_history(repo, args.ref, paths, months)
             candidates, excluded = rank_candidates(commits, exclude, on_change,
-                                                   fixes)
+                                                   fixes, gatekeepers, marked)
             if not domains:
                 return commits, candidates, excluded, 0
 
@@ -694,13 +787,21 @@ def cmd_reviewer_candidates(args):
             data["widened_from"] = months
             months = widen_to
             commits, candidates, excluded, unchecked = ranked(months, False)
-        known = {f for c in commits for f in c["files"]}
+        # fb-e751a4940cb0: at --ref HEAD the change's own commit is in
+        # the log, and a file it adds looked as if it had history.
+        own = change_id(message)
+        known = {f for c in commits if not own or c["change_id"] != own
+                 for f in c["files"]}
         total = len(candidates)
         if domains:
             data["email_domains"] = domains
             data["domain_unchecked"] = unchecked
         if pool > 0:
             candidates = candidates[:pool]
+        # Read before balancing: a listed maintainer is not held as the
+        # gatekeeper.  That is all it changes in the ranking.
+        from .maintainers import change_maintainers, mark_maintainers
+        source, maintainers = change_maintainers(repo, args.ref, paths)
         order = "score"
         if balancing:
             from . import reviewer_load
@@ -709,7 +810,9 @@ def cmd_reviewer_candidates(args):
                 if client is None:
                     client = _cli().GerritCommentsClient()
                 reviewer_load.add_gerrit_load(client, candidates)
-            candidates = reviewer_load.balance(candidates, asked)
+            candidates = reviewer_load.balance(
+                candidates, asked, guess_gatekeeper=not gatekeepers,
+                maintainers=maintainers)
             order = "balanced"
             if asked is not None:
                 data["asked_by"] = asked.get("by")
@@ -750,18 +853,28 @@ def cmd_reviewer_candidates(args):
         # fb-019d54d2436c: the LFSCK maintainer get_maintainer.pl names
         # first was not ranked.  MAINTAINERS is stale (Patrick,
         # 2026-11-12): beside the ranking only, never in it.
-        from .maintainers import change_maintainers, mark_maintainers
-        source, maintainers = change_maintainers(repo, args.ref, paths)
         data["maintainers_file"] = source
         data["maintainers"] = mark_maintainers(
             maintainers, candidates, excluded, on_change,
             data.get("held_omitted") or [])
+        hint = None
+        if not data["eligible"]:
+            # fb-e751a4940cb0, fb-c7ec6fc880f6: a change that only adds
+            # files (a new test) has no history to rank.
+            hint = ("No eligible reviewer in the history of these files"
+                    + (" (paths_without_history has the files with none)"
+                       if data["paths_without_history"] else "")
+                    + ". Retry with --path on the code the change exercises "
+                    "(for a new test, the source it drives), or widen "
+                    "--months.")
         if getattr(args, "summary", False):
             data = summary_data(data, on_change)
         elif getattr(args, "table", False):
             data = table_data(data, on_change)
         elif getattr(args, "compact", False):
             data = compact_data(data, on_change)
+        if hint:
+            data["hint"] = hint
         output_success(data, command, pretty)
         sys.exit(ExitCode.SUCCESS)
     except ValueError as e:

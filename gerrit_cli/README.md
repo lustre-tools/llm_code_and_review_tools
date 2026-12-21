@@ -1047,6 +1047,15 @@ read. A failed account lookup ends the command with an error.
 gc reviewer-candidates 69833 --repo ~/lustre-release --email-domain ddn.com
 ```
 
+`--gatekeeper NAME_OR_EMAIL` (repeatable) names the person who lands the
+commits. That person is held as the gatekeeper in every window, marked
+`gatekeeper: true`. Any use turns off the guess that holds whoever has a
+Reviewed-by on 80% of the commits. Without it, the guess stays on. The
+hold shows with `--load` or `--asked`.
+A gatekeeper, named or guessed, whom MAINTAINERS lists (`R` or `M`) for a
+section that covers the change's files is not held for those files. The
+file is stale, so this only releases a hold: it ranks and adds no one.
+
 `--fixes` reads the `Fixes:` lines of the change's commit message, finds
 the author of each commit in `--repo`, and puts each author first, marked
 `fixes: true`, also when they have no history on the files. `fixes` lists
@@ -1054,6 +1063,36 @@ each commit, with `found: false` when `--repo` does not have it. The
 domain filter, the exclusions and the holds still apply to a fixes author:
 an excluded one stays in `excluded`, and a held one goes with the held
 people.
+
+A port of a master change to another branch, such as `b2_15`, names its
+master change in a `Lustre-change:` trailer. When the change's commit
+message has this trailer, the tool reads that master change. The tool then finds the other ports
+of the same master change on Gerrit, by the trailer and by the master
+Change-Id. The tool leaves out abandoned ports.
+
+- `master_change` gives the master change's author and the people with a
+  Code-Review vote other than 0. The field does not give the submitter, who is
+  the gatekeeper that lands the change.
+- `ports` gives each other port with its reviewers and their votes. On a
+  merged port, the list holds only the people who voted. The list never
+  holds the submitter.
+
+The ranking puts these people first, in this order:
+
+1. A reviewer of another port, marked `ports: [numbers]`.
+2. The master change's author or reviewer, marked `master: author` or
+   `master: reviewer`.
+3. A fixes author, marked `fixes: true`.
+
+The ranking lists these people also when they have no history on the
+files. A person named with `--gatekeeper` gets no `ports` or `master`
+mark. `port_waiting` counts the open ports that wait on the person's
+vote. With `--load` or `--asked`, the tool subtracts `port_waiting` from
+their Gerrit `waiting` and from their `pending` asks. Thus the ask on
+this port and the ask on the other port count as one. The domain filter,
+the exclusions and the holds still apply. With no trailer, or with
+`--path` and no change, the tool does not search Gerrit and gives
+neither field.
 
 ### Change Management
 ```bash

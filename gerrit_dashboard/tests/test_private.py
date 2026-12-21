@@ -32,6 +32,8 @@ def fetcher(tmp_path, show_private=False):
     f.whoami = lambda: dict(ME)
     f._client = lambda: SimpleNamespace(username="mvef")
     f.fetch_next_queues = lambda: {}
+    # The fake lists return full changes: no detail fetches needed.
+    f.details = lambda listed, progress=None: {c["_number"]: c for c in listed if "_number" in c}
     f.enrich_threads = lambda *a, **k: {}
     return f, store
 

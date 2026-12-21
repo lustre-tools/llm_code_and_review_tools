@@ -80,3 +80,26 @@ def test_reviewers_carries_the_dates_and_still_answers_without_them(
     else:
         assert first["added_at"] == "2026-09-03 10:00:00.000000000"
         assert first["added_by"] == "patrickbot"
+
+
+def test_reviewers_gives_the_quiet_days_as_of_now(monkeypatch, capsys):
+    """71911: a run checking the 14-day quiet rule crossed it by half an hour,
+    with the prompt's date a day behind; reviewers now says how long."""
+    from datetime import datetime, timezone
+
+    from gerrit_cli.commands.reviewers import reviewer_age
+    now = datetime(2026, 9, 17, 22, 0, tzinfo=timezone.utc)
+    assert reviewer_age("2026-09-03 10:00:00.000000000", None, now) == (14.5, 14.5)
+    assert reviewer_age("2026-09-03 10:00:00.000000000",
+                        {"date": "2026-09-10 22:00:00.000000000"}, now) == (14.5, 7.0)
+    assert reviewer_age(None, None, now) == (None, None)
+    client = FakeClient()
+    monkeypatch.setattr(cli, "GerritCommentsClient", lambda *a, **k: client)
+    monkeypatch.setattr(cli.GerritCommentsClient, "parse_gerrit_url",
+                        FakeClient.parse_gerrit_url, raising=False)
+    with pytest.raises(SystemExit):
+        cmd_reviewers(SimpleNamespace(url="62577", pretty=False))
+    out = json.loads(capsys.readouterr().out)
+    data = out.get("data", out)
+    assert data["as_of"]
+    assert data["reviewers"][0]["days_quiet"] >= 14

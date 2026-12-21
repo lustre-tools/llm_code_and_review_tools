@@ -1,0 +1,13 @@
+{#- What a Timeline card left out, each with why (timeline.hidden_events). -#}
+{%- for h in items %}
+<div class="tl-hid-it tl-hid-{{ h.cat }}">
+  <span class="t">{{ h.when }}</span>
+  {%- if h.votes %}{% for v in h.votes %}<span class="tl-vote {{ v.cls }}" title="{{ v.title }}">{% if loop.first %}{{ h.who }} {% endif %}{{ v.short }}</span>{% endfor %}
+  {%- else %}<span class="who">{{ h.who }}</span>{% endif %}
+  <span class="what">{{ h.what }}</span>
+  <div class="tl-hid-why">hidden: {{ h.why }}</div>
+  {%- if h.text %}<details class="tl-parent"><summary>whole message</summary><div class="tl-text">{{ h.text }}</div></details>{% endif %}
+</div>
+{%- else %}
+<p class="tl-muted">Nothing left out.</p>
+{%- endfor %}

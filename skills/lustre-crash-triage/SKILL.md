@@ -98,6 +98,14 @@ resolves the matching vmlinux itself and verifies its ELF build-id against
 the running kernel, warning when it cannot find one. The debug kernel with
 full DWARF lives in the ltvm artifacts tree.
 
+A dump taken from the host with QEMU's `dump-guest-memory` (the flake
+farm's captures) works too, in its `kdump-*` or `elf` formats. QEMU
+leaves the kdump header without an architecture, so the drgn scripts
+open every kdump-format dump with the architecture of the vmlinux;
+`--arch` (or `$LUSTRE_CRASH_ARCH`) names it instead. The guest must have
+run with `-device vmcoreinfo`, or drgn cannot read the dump. Such a guest did not
+panic, so there is no crashed task: read the per-task stack traces.
+
 Only go hunting for a vmlinux by hand when the collection step says it
 could not find one. A mismatched vmlinux produces plausible, wrong
 answers rather than an error.

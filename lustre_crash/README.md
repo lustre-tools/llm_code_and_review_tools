@@ -29,6 +29,12 @@ lustre-crash recipes lustre \           # full Lustre triage
 | io | Block device list, all D-state tasks with backtraces |
 | lustre | Full Lustre triage: OBD devices, LDLM locks, dk log, RPCs, OSC stats, D-state analysis, diagnosis hints |
 
+ELF and kdump-format vmcores both work, including QEMU
+`dump-guest-memory` files (`kdump-zlib`, `kdump-raw-zlib`), whose header
+names no architecture. A kdump-format vmcore is opened with the
+architecture of the vmlinux's ELF header; `--arch aarch64` (or
+`$LUSTRE_CRASH_ARCH`) names it explicitly for any vmcore.
+
 ## Legacy: crash binary commands
 
 The `run` and `script` subcommands send commands to the Red Hat

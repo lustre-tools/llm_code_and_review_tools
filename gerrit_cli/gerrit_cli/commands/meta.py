@@ -580,7 +580,10 @@ commit (matched by email), who may be someone else, e.g. when a bot
 uploads a person's commit. Both are also given at the top level: owner
 and commit_author ({name, email}).
 added_at and added_by say when and by whom each entered the role they
-hold now. approvals is Gerrit's per-label score on the current patchset.
+hold now. days_since_added counts days since added_at, and days_quiet days
+since the later of added_at and last_activity, both as of as_of (UTC, the
+time of the call): check a quiet rule (14 days, say) against these, not the
+prompt's date. approvals is Gerrit's per-label score on the current patchset.
 
 votes holds the non-zero votes standing on the current patchset.
 copied_votes names the ones among them last cast on an earlier patchset
@@ -644,8 +647,10 @@ change stay in the ranking with on_change REVIEWER or CC (null if not
 on it). Anonymous reads hide emails, so that match is by name.
 
 paths_without_history names files with no commit in the window (new
-files, or a repo that is not lustre-release): widen --months, or rank the
-directory with --path. When the window finds fewer than 3 people not on
+files, or a repo that is not lustre-release; the change's own commit, by
+its Change-Id, does not count): widen --months, or rank the directory
+with --path. When no one is eligible, hint says to retry with --path on
+the code the change exercises. When the window finds fewer than 3 people not on
 the change, it is widened to --widen-to months (36) by itself, and
 widened_from names the window it started from. Picking who to add is still yours: check
 whether a candidate is active.
@@ -661,6 +666,25 @@ The file is stale, so this is information only: it changes no score,
 order, eligible or hold, and adds no one. A listed candidate it names
 carries maintainer: [sections] (true in --compact, "maintainer" at the
 end of the status in --table, where maintainers is one text row each).
+
+A port of a master change to another branch, such as b2_15, names its
+master change in a Lustre-change: trailer. When the change's commit
+message has one, the tool reads that master change and finds the
+other ports of it on Gerrit, by the trailer and by the master Change-Id
+(abandoned ones left out). master_change lists the master change's
+author and the people with a Code-Review vote other than 0 on it, but
+not its submitter (the gatekeeper who lands it) or a --gatekeeper.
+ports lists each other port with its reviewers and their votes (on a
+port that is no longer open, only those who voted; never its
+submitter). A --gatekeeper gets no master or ports mark. In the
+ranking, a reviewer of another port comes first (ports: [numbers]), then
+the master change's author or reviewer (master: author or reviewer),
+then a fixes author; they are listed also with no history on the files.
+port_waiting counts the open ports with no vote of theirs: --load and
+--asked take it off their waiting and pending, so the ask on this port
+and the ask on the other one count once. Exclusions, --email-domain and
+holds still apply to them. With no trailer, or with --path and no
+change, Gerrit is not searched and neither field is given.
 
 --load and --asked weigh the listed candidates by the review they already
 carry, so the same few experts are not asked every time, and order them by
@@ -702,7 +726,10 @@ not on the change, in the tool's order (order: score, or balanced with
 --load or --asked), numbered from 1: "RANK name <email> #account_id
 score=S rev=R last=DATE [bal=B waiting=W pending=P] marks" (the email is
 add_as when the history's is stale; marks: senior, fixes, newcomer,
-inactive, maintainer, no_account). held is one line per held person not on
+inactive, maintainer, no_account, master:author or master:reviewer,
+port:N,...). On a port, master_change is "NUMBER BRANCH STATUS" and
+ports is one line per other port, "NUMBER PROJECT BRANCH STATUS: name(+V),
+name", with the vote of each reviewer who voted. held is one line per held person not on
 the change, ending in ": " and the hold reasons; held_omitted people are
 marked "(cut by --limit)". on_change is "name ROLE", excluded is {reason:
 [names]}, and maintainers is "name R|M where", where being eligible:N,

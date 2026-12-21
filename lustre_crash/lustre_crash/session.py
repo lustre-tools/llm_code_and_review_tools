@@ -256,8 +256,12 @@ def _run_drgn_script(
     mod_dir: str | None = None,
     extra_args: list[str] | None = None,
     timeout: int = 120,
+    arch: str | None = None,
 ) -> dict:
     """Run a drgn script and return parsed JSON result.
+
+    *arch* names the vmcore's architecture to drgn, for a dump that does
+    not; the scripts take it from LUSTRE_CRASH_ARCH.
 
     Returns a dict with the script output, or an error dict.
     """
@@ -279,12 +283,17 @@ def _run_drgn_script(
     if extra_args:
         argv.extend(extra_args)
 
+    env = None
+    if arch:
+        env = dict(os.environ, LUSTRE_CRASH_ARCH=arch)
+
     try:
         proc = subprocess.run(
             argv,
             capture_output=True,
             text=True,
             timeout=timeout,
+            env=env,
         )
     except subprocess.TimeoutExpired:
         return {"error": f"drgn script timed out after {timeout}s"}
@@ -312,11 +321,12 @@ def run_drgn_triage(
     vmlinux: str,
     mod_dir: str | None = None,
     timeout: int = 120,
+    arch: str | None = None,
 ) -> dict:
     """Run lustre_triage.py and return parsed JSON result."""
     return _run_drgn_script(
         "lustre_triage.py", vmcore, vmlinux,
-        mod_dir=mod_dir, timeout=timeout,
+        mod_dir=mod_dir, timeout=timeout, arch=arch,
     )
 
 
@@ -325,10 +335,11 @@ def run_drgn_kernel_triage(
     vmlinux: str,
     analyses: list[str] | None = None,
     timeout: int = 120,
+    arch: str | None = None,
 ) -> dict:
     """Run kernel_triage.py and return parsed JSON result."""
     extra = analyses if analyses else ["all"]
     return _run_drgn_script(
         "kernel_triage.py", vmcore, vmlinux,
-        extra_args=extra, timeout=timeout,
+        extra_args=extra, timeout=timeout, arch=arch,
     )

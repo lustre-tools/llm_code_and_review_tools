@@ -2,8 +2,9 @@
 
 import re
 import sys
+from datetime import datetime, timezone
 
-from ..ci_parse import is_bot_participant
+from ..ci_parse import is_bot_participant, parse_gerrit_ts
 from ..errors import ErrorCode, ExitCode
 from ..parallel import parallel_map
 from ._helpers import _cli, error_code_for, output_error, output_success
@@ -56,6 +57,20 @@ def message_votes(text, labels):
 def _snippet(text):
     flat = " ".join(str(text or "").split())
     return flat if len(flat) <= _SNIPPET else flat[:_SNIPPET - 3] + "..."
+
+
+def reviewer_age(added_at, last_activity, now):
+    """(days_since_added, days_quiet) as of now, one decimal: days since the
+    person entered their role, and since the later of that and their last
+    message or comment.  None where a date is missing.  A run checking a
+    14-day quiet rule crossed it by half an hour and had to work the clock out
+    by hand (71911)."""
+    added = parse_gerrit_ts(added_at)
+    act = parse_gerrit_ts((last_activity or {}).get("date"))
+    since = added and round((now - added).total_seconds() / 86400, 1)
+    latest = max((t for t in (added, act) if t), default=None)
+    quiet = latest and round((now - latest).total_seconds() / 86400, 1)
+    return since, quiet
 
 
 def _person(account):
@@ -216,6 +231,7 @@ def cmd_reviewers(args):
         author_email = (author or {}).get("email", "").lower()
         owner_id = ((change or {}).get("owner") or {}).get("_account_id")
 
+        now = datetime.now(timezone.utc)
         reviewer_list = []
         for r in reviewers:
             reviewer_info = dict(_person(r), approvals=r.get("approvals", {}))
@@ -236,6 +252,8 @@ def cmd_reviewers(args):
                     "copied_votes": [], "voted_on_current_patchset": False,
                 })
                 reviewer_info["owner"] = account == owner_id
+                reviewer_info["days_since_added"], reviewer_info["days_quiet"] = \
+                    reviewer_age(added_at, reviewer_info.get("last_activity"), now)
                 reviewer_info["commit_author"] = bool(
                     author_email
                     and (r.get("email") or "").lower() == author_email)
@@ -247,6 +265,7 @@ def cmd_reviewers(args):
             "count": len(reviewer_list),
         }
         if change is not None:
+            data["as_of"] = now.strftime("%Y-%m-%d %H:%M:%S")
             data["current_patchset"] = current
             data["reviewer_count"] = sum(
                 1 for r in reviewer_list if r["role"] == "REVIEWER")

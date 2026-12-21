@@ -316,3 +316,47 @@ def test_table_and_compact_show_add_as_and_no_account():
     assert "no_account" in table_row(2, ghost)
     assert "no_account" not in table_row(1, stale)
     assert compact_candidate(stale)["add_as"] == "azhuravlev@thelustrecollective.com"
+
+
+def test_a_new_file_has_no_history_and_the_output_says_to_use_path(
+    monkeypatch, capsys, repo,
+):
+    """fb-e751a4940cb0, fb-c7ec6fc880f6: a change that only adds a file,
+    checked out at --ref HEAD, found its own commit as the file's history:
+    paths_without_history came back empty and nothing said why no one was
+    eligible."""
+    new = "lustre/tests/sanity.d/test_224e.ltsh"
+    _commit(repo, new, OWNER, "2026-12-19T00:00:00",
+            extra="Change-Id: I0123456789abcdef0123456789abcdef01234567\n")
+
+    class NewFileClient(FakeClient):
+        def get_change(self, change_number, options=None):
+            change = super().get_change(change_number, options)
+            revision = change["revisions"]["abc"]
+            revision["files"] = {"/COMMIT_MSG": {}, new: {"status": "A"}}
+            revision["commit"]["message"] = (
+                "LU-1 tests: new test\n\nChange-Id: "
+                "I0123456789abcdef0123456789abcdef01234567\n")
+            return change
+
+    client = NewFileClient()
+    monkeypatch.setattr(cli, "GerritCommentsClient", lambda *a, **k: client)
+    monkeypatch.setattr(cli.GerritCommentsClient, "parse_gerrit_url",
+                        FakeClient.parse_gerrit_url, raising=False)
+    args = dict(url="69999", paths=None, repo=str(repo), ref="HEAD",
+                months=12, widen_to=12, limit=10, exclude=None, brief=False,
+                pretty=False, summary=True)
+    with pytest.raises(SystemExit) as done:
+        cmd_reviewer_candidates(SimpleNamespace(**args))
+    data = json.loads(capsys.readouterr().out)
+    assert done.value.code == 0
+    assert data["eligible"] == []
+    assert data["paths_without_history"] == [new]
+    assert "--path" in data["hint"]
+
+
+def test_no_hint_when_someone_is_eligible(monkeypatch, capsys, repo):
+    code, data = _run(monkeypatch, capsys, repo)
+    assert code == 0
+    assert data["eligible"]
+    assert "hint" not in data

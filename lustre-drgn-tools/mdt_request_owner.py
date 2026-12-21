@@ -52,11 +52,15 @@ REINT = {1: "SETATTR", 2: "CREATE", 3: "LINK", 4: "UNLINK", 5: "RENAME",
 def load(args):
     # drgn logs one line per .ko that is not loaded in the dump.
     logging.getLogger("drgn").setLevel(logging.ERROR)
-    prog = drgn.Program()
     if args.live:
+        prog = drgn.Program()
         prog.set_kernel()
     else:
-        prog.set_core_dump(args.vmcore)
+        try:
+            from .vmcore_open import open_vmcore
+        except ImportError:
+            from vmcore_open import open_vmcore
+        prog = open_vmcore(args.vmcore, args.vmlinux)
     files = [args.vmlinux] if args.vmlinux else []
     for d in args.debug_dir or []:
         for pat in ("*.ko", "*.ko.debug", "*.debug"):

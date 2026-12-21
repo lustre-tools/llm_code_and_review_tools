@@ -248,6 +248,11 @@ def script(
 @click.option("--vmcore", default=None, help="Path to vmcore dump file.")
 @click.option("--timeout", default=300, type=int, help="Session timeout in seconds.")
 @click.option("--mod-dir", default=None, help="Directory with Lustre .ko files.")
+@click.option(
+    "--arch", default=None,
+    help="The vmcore's architecture (x86_64, aarch64, ...). By default a "
+    "kdump-format vmcore takes the vmlinux's; an ELF vmcore names its own.",
+)
 @click.option("--pretty", is_flag=True, help="Pretty-print JSON output.")
 @click.pass_context
 def recipes(
@@ -257,6 +262,7 @@ def recipes(
     vmcore: str | None,
     timeout: int,
     mod_dir: str | None,
+    arch: str | None,
     pretty: bool,
 ) -> None:
     """Run a pre-built analysis recipe.  All recipes use drgn.
@@ -327,6 +333,7 @@ def recipes(
             vmlinux=vmlinux,
             mod_dir=mod_dir,
             timeout=timeout,
+            arch=arch,
         )
     else:
         drgn_result = run_drgn_kernel_triage(
@@ -334,6 +341,7 @@ def recipes(
             vmlinux=vmlinux,
             analyses=recipe_def["analyses"],
             timeout=timeout,
+            arch=arch,
         )
 
     data = {

@@ -149,3 +149,23 @@ def test_table_marks_the_row_and_lists_maintainers(
     assert rows["Andreas Dilger"].startswith(
         "Andreas Dilger <adilger@whamcloud.com> M on_change:REVIEWER ")
     assert rows["Neil Brown"].split()[4].startswith("rank:")
+
+
+def test_a_listed_gatekeeper_is_released_and_no_one_else(
+    monkeypatch, capsys, repo, tmp_path,  # noqa: F811
+):
+    asks = tmp_path / "asks.json"
+    asks.write_text(json.dumps({"by": "test", "people": []}))
+    named = dict(asked=str(asks), compact=True, limit=0,
+                 gatekeeper=["Neil Brown", "Jian Yu"])
+    before = _run(monkeypatch, capsys, repo, **named)[1]
+    held = {c["name"]: c["hold"] for c in before["candidates"]}
+    assert held["Neil Brown"] and held["Jian Yu"]
+    shutil.copy(FIXTURE, repo / "MAINTAINERS")
+    _git(repo, "add", "MAINTAINERS")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q",
+         "-m", "add MAINTAINERS")
+    after = _run(monkeypatch, capsys, repo, **named)[1]
+    held = {c["name"]: c["hold"] for c in after["candidates"]}
+    assert not held["Neil Brown"]
+    assert held["Jian Yu"]
