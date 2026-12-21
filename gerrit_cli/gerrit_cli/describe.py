@@ -454,7 +454,7 @@ Argument(name="--thread", description="Only the thread holding this comment id (
             ),
             Command(
                 name="reviewer-candidates",
-                description="Rank reviewer candidates for a change's files: Reviewed-by trailers and authored commits per file from local git history; who MAINTAINERS names is listed beside the ranking (maintainers), not in it",
+                description="Rank reviewer candidates for a change's files: Reviewed-by trailers and authored commits per file from local git history; who MAINTAINERS names is listed beside the ranking (maintainers), not in it. On a port (a commit message with a Lustre-change: trailer) the other ports' reviewers come first, marked ports, then the master change's author and reviewers, marked master; master_change and ports describe them (see gc explain reviewer-candidates)",
                 usage="gc reviewer-candidates [URL] [--path P ...] [--repo DIR] [--ref REF] [--months N] [--widen-to N] [--email-domain D ...] [--fixes] [--load] [--asked FILE] [--compact] [--table] [--summary]",
                 arguments=[
                     Argument(name="url", description="Gerrit change URL, number or Change-Id (optional with --path)"),
@@ -483,7 +483,8 @@ Argument(name="--thread", description="Only the thread holding this comment id (
                     "change_number", "project", "branch", "subject", "owner",
                     "commit_author", "repo", "ref", "window_months",
                     "commits_examined", "paths", "paths_without_history",
-                    "count", "total_candidates", "fixes", "email_domains",
+                    "count", "total_candidates", "fixes", "master_change",
+                    "ports", "email_domains",
                     "domain_unchecked",
                     "candidates[].name", "candidates[].email",
                     "candidates[].score", "candidates[].reviewed",
@@ -497,7 +498,8 @@ Argument(name="--thread", description="Only the thread holding this comment id (
                     "candidates[].hold", "candidates[].senior",
                     "candidates[].reviews_12m", "candidates[].newcomer",
                     "candidates[].inactive", "candidates[].maintainer",
-                    "candidates[].fixes",
+                    "candidates[].fixes", "candidates[].master",
+                    "candidates[].ports", "candidates[].port_waiting",
                     "order", "asked_by", "excluded[].reason",
                     "excluded[].account_email",
                     "maintainers_file", "maintainers[].name",

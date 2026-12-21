@@ -665,6 +665,25 @@ order, eligible or hold, and adds no one. A listed candidate it names
 carries maintainer: [sections] (true in --compact, "maintainer" at the
 end of the status in --table, where maintainers is one text row each).
 
+A port of a master change to another branch, such as b2_15, names its
+master change in a Lustre-change: trailer. When the change's commit
+message has one, the tool reads that master change and finds the
+other ports of it on Gerrit, by the trailer and by the master Change-Id
+(abandoned ones left out). master_change lists the master change's
+author and the people with a Code-Review vote other than 0 on it, but
+not its submitter (the gatekeeper who lands it) or a --gatekeeper.
+ports lists each other port with its reviewers and their votes (on a
+port that is no longer open, only those who voted; never its
+submitter). A --gatekeeper gets no master or ports mark. In the
+ranking, a reviewer of another port comes first (ports: [numbers]), then
+the master change's author or reviewer (master: author or reviewer),
+then a fixes author; they are listed also with no history on the files.
+port_waiting counts the open ports with no vote of theirs: --load and
+--asked take it off their waiting and pending, so the ask on this port
+and the ask on the other one count once. Exclusions, --email-domain and
+holds still apply to them. With no trailer, or with --path and no
+change, Gerrit is not searched and neither field is given.
+
 --load and --asked weigh the listed candidates by the review they already
 carry, so the same few experts are not asked every time, and order them by
 balanced instead of score (order says which). --load reads Gerrit for each
@@ -705,7 +724,10 @@ not on the change, in the tool's order (order: score, or balanced with
 --load or --asked), numbered from 1: "RANK name <email> #account_id
 score=S rev=R last=DATE [bal=B waiting=W pending=P] marks" (the email is
 add_as when the history's is stale; marks: senior, fixes, newcomer,
-inactive, maintainer, no_account). held is one line per held person not on
+inactive, maintainer, no_account, master:author or master:reviewer,
+port:N,...). On a port, master_change is "NUMBER BRANCH STATUS" and
+ports is one line per other port, "NUMBER PROJECT BRANCH STATUS: name(+V),
+name", with the vote of each reviewer who voted. held is one line per held person not on
 the change, ending in ": " and the hold reasons; held_omitted people are
 marked "(cut by --limit)". on_change is "name ROLE", excluded is {reason:
 [names]}, and maintainers is "name R|M where", where being eligible:N,
