@@ -1,0 +1,46 @@
+{#- The Timeline tab's content (newest first everywhere, cards and the items in them), fetched by timeline.js.  feed is
+    timeline.build_feed(); only_days renders just the history (the "show
+    the week before" button appends it). -#}
+{%- import "_timeline_macros.html" as m -%}
+{%- macro history(feed) -%}
+{%- for d in feed.days %}
+<h3 class="tl-day" id="tl-day-{{ d.date }}" data-tl-short="{{ d.short }}" data-tl-n="{{ d.cards|length }}">{{ d.label }} <small>{{ d.date }}</small> <span class="count">{{ d.cards|length }}{% if d.unread %} · {{ d.unread }} new{% endif %}</span></h3>
+{%- for c in d.cards %}{{ m.card(c, open=(feed.view == 'date' and c.unread and c.worth_opening)) }}{% else %}<p class="tl-nothing">Nothing that would have reached you.</p>{% endfor %}
+{%- endfor %}
+{%- if feed.older %}
+<div class="tl-more"><button type="button" class="tl-btn" data-tl-older="{{ feed.older }}">Show earlier days</button></div>
+{%- endif %}
+{%- endmacro -%}
+
+{%- if only_days %}{{ history(feed) }}{% else %}
+<div class="tl" data-latest="{{ feed.latest }}" data-unread="{{ feed.unread_count }}" data-view="{{ feed.view }}" data-before="{{ feed.before }}">
+  {#- Sticky: the view switch, jumps to the sections on the page (built
+      by timeline.js from the headings, so days loaded later join), a
+      date picker, and the read actions. #}
+  <nav class="tl-nav" aria-label="Timeline">
+    <span class="tl-views" role="group" aria-label="View">
+      <button type="button" data-tl-view="new" class="{{ 'active' if feed.view == 'new' }}" title="Unread, by how much it concerns you">What's new{% if feed.unread_count %} <span class="n">{{ feed.unread_count }}</span>{% endif %}</button>
+      <button type="button" data-tl-view="date" class="{{ 'active' if feed.view == 'date' }}" title="Everything, by day, newest first">By date</button>
+    </span>
+    <span class="tl-jumps" id="tl-jumps"></span>
+    <label class="tl-datejump" title="Jump to a day">
+      <span>Day</span><input type="date" id="tl-date" value="{{ feed.before and feed.days[0].date or '' }}">
+    </label>
+    {%- if feed.before %}<button type="button" class="tl-btn" id="tl-today">Back to today</button>{% endif %}
+    <span class="tl-actions">
+      {%- if feed.unread_count %}<button type="button" class="tl-btn" id="tl-read-all" title="Mark everything as read (shift+x)">Mark all read</button>{% endif %}
+      <span class="tl-keys" tabindex="0" title="Keys: j / k move · e expand · o open in Gerrit · x mark read / unread · s state from the board · X mark all read">⌨ keys</span>
+    </span>
+  </nav>
+
+  {%- if feed.view == 'new' %}
+  {%- if not feed.unread_count %}<p class="tl-uptodate">You are up to date. Nothing new since you last marked things read.</p>{% endif %}
+  {%- for g in feed.unread %}
+  <h3 class="tl-tier t-{{ g.tier }}" id="tl-tier-{{ g.tier }}" data-tl-short="{{ g.short }}" data-tl-n="{{ g.cards|length }}">{{ g.title }} <span class="count">{{ g.cards|length }}</span></h3>
+  {%- for c in g.cards %}{{ m.card(c, open=c.worth_opening) }}{% endfor %}
+  {%- endfor %}
+  <div class="tl-divider" id="tl-earlier" data-tl-short="Earlier">Earlier, already read</div>
+  {%- endif %}
+  <div id="tl-history">{{ history(feed) }}</div>
+</div>
+{%- endif %}

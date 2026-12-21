@@ -53,6 +53,48 @@ gerrit-dashboard snapshot --cached -o out.html       # re-render without fetchin
 
 ## What the sections mean
 
+- **Timeline** (the default tab) — what happened on your changes, the
+  way Gerrit's email would tell you, minus the bot churn, so it can
+  replace those emails. It follows Gerrit's own notify rules, by your
+  role on the change at the time (owner, reviewer, CC, star, watchlist):
+  a person's reply reaches everyone on it, nothing on a WIP change before
+  its review starts, nothing for hashtags or topics. Tools that post to
+  the owner only are named by their message tag (`GD_OWNER_ONLY_TAGS`),
+  since Gerrit does not record a poster's notify choice.
+
+  On top of that: CI bots show their vote ("Maloo −1", "jenkins +1");
+  a failure is an escalation on your own or a carried change until the
+  same bot's later run says otherwise. A vote counts while it stands —
+  the same person voting again replaces it, a new patch set drops what it
+  does not copy — and is struck through when it no longer does. AI review
+  and agent accounts are one folded line, the AI review's findings
+  counted ("1 defect, 2 minor"). Patch-Lock and other labels that are not
+  votes are grey marks. Messages without a vote are counted as "+N
+  hidden"; opening that lists each with why it was left out.
+
+  "What's new" groups what you have not read by how much it concerns you
+  (mentions, replies in your threads, being added, your patches; then
+  changes you review or are CC'd on); "By date" is one timeline, newest
+  first, back to any day (a date picker and jump buttons in a sticky
+  bar). A card is two lines and opens where someone wrote something; each
+  comment opens its whole thread; "state" flips a card to the change's
+  row from the board. Read/unread is a toggle. The filter box and the
+  branch menu apply. Keys: `j`/`k` move, `e` expand, `o` open in Gerrit,
+  `x` read/unread, `s` state, `X` mark all read.
+
+  The page asks for a sync when it is opened: one query for the board's
+  changes updated since the last sync (no options, a few KB), then the
+  full change only for those whose `meta_rev_id` moved, and their
+  comments only when the comment count moved — at most two requests at
+  a time, and not more than once a minute per board. A new board starts
+  5 days back; one opened again within 14 days catches up on the gap,
+  after longer it starts afresh. What it learns is kept in
+  `timeline.sqlite` in the data directory, shared by the boards. It is
+  the dashboard's own record; Gerrit's event stream is not used.
+- **History**, in every row of every section — the change's whole story
+  since it was created, by day, with the Timeline's entries, including
+  what happened before you joined. The change comes from the cache the
+  refresh keeps; its comments are fetched once per version of the change.
 - **Needs your action** — everything P0/P1, deduped across roles, one
   why-line each. Signals older than a week collapse into "longstanding" so
   fresh problems stay visible. P0: build failed, enforced tests failed,
@@ -117,6 +159,11 @@ what has to happen first.
 | `GD_DEFAULT_THEME` | auto | first-visit theme: `auto` (the viewer's system), `light` or `dark`; viewers change it under Display |
 | `GD_SITE_NAME` / `GD_SITE_HOME` | *(none)* | a "back to the parent site" link in the header |
 | `GD_TLC_BRANDING` | 0 | TLC branding: the design system's app mark in the header and as the favicon, and its fonts (no Font choice then); applies to both designs |
+| `GD_TIMELINE_BACKFILL_DAYS` | 5 | how far back a new board's timeline starts |
+| `GD_TIMELINE_CATCHUP_DAYS` | 14 | a board opened again within this many days catches up on the gap; after longer it starts afresh (backfill days, last day new) |
+| `GD_TIMELINE_MAX_FETCH` | 400 | most changes one sync fetches in full (the rest come with the next) |
+| `GD_TIMELINE_MIN_SYNC_SECONDS` | 60 | floor between two syncs of one board |
+| `GD_OWNER_ONLY_TAGS` | *(none)* | message tags of tools that notify only the owner (Gerrit does not record a poster's notify choice); such replies are left out for reviewers and CCs |
 
 Gerrit credentials come from the gerrit-cli environment layering
 (`GERRIT_URL` / `GERRIT_USER` / `GERRIT_PASS`, e.g. via a shell profile or

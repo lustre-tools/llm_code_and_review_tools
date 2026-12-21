@@ -114,6 +114,22 @@ class Config:
     # The TLC design system's app mark in the header and as the favicon.
     # The dashboard uses the design system for its look, not its branding.
     tlc_branding: bool = False
+    # Timeline.  A new board's history starts this many days back; after
+    # that it grows from what each sync sees.
+    timeline_backfill_days: int = 5
+    # A board opened again within this many days catches up on the whole
+    # gap; one unused for longer starts afresh like a new board (the last
+    # timeline_backfill_days, only the last day new), never a month at once.
+    timeline_catchup_days: int = 14
+    # Most changes one sync fetches in full (the rest wait for the next).
+    timeline_max_fetch: int = 400
+    # Floor between two syncs of the same board, however often the page
+    # is opened.
+    timeline_min_sync_seconds: int = 60
+    # Message tags of tools that post to the owner only (Gerrit keeps the
+    # notify level a poster chose nowhere, so it is configured here):
+    # replies with these tags are left out for reviewers and CCs.
+    owner_only_tags: list[str] = field(default_factory=list)
 
     @classmethod
     def from_env(cls) -> Config:
@@ -160,6 +176,16 @@ class Config:
             os.environ.get("GD_MIN_REFRESH_SECONDS", cfg.min_refresh_seconds))
         cfg.max_watchlist = int(os.environ.get("GD_MAX_WATCHLIST", cfg.max_watchlist))
         cfg.max_hidden = int(os.environ.get("GD_MAX_HIDDEN", cfg.max_hidden))
+        cfg.timeline_backfill_days = int(
+            os.environ.get("GD_TIMELINE_BACKFILL_DAYS", cfg.timeline_backfill_days))
+        cfg.timeline_catchup_days = int(
+            os.environ.get("GD_TIMELINE_CATCHUP_DAYS", cfg.timeline_catchup_days))
+        cfg.timeline_max_fetch = int(
+            os.environ.get("GD_TIMELINE_MAX_FETCH", cfg.timeline_max_fetch))
+        cfg.timeline_min_sync_seconds = int(
+            os.environ.get("GD_TIMELINE_MIN_SYNC_SECONDS", cfg.timeline_min_sync_seconds))
+        if os.environ.get("GD_OWNER_ONLY_TAGS"):
+            cfg.owner_only_tags = _split_csv(os.environ["GD_OWNER_ONLY_TAGS"])
         theme = os.environ.get("GD_DEFAULT_THEME", "").strip().lower()
         if theme == "gruvbox-light":    # retired with the TLC design system
             theme = "light"
