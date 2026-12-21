@@ -46,6 +46,14 @@ PAGE_SIZE = 200
 ENRICH_WORKERS = 8
 # Full-change fetches at once: what moved since the last refresh.
 DETAIL_WORKERS = 4
+# The landing queues are the same for every board of an instance: read
+# once per this many seconds, shared.  The board's own account is looked
+# up again after an hour.
+NEXT_QUEUE_TTL = 300
+ACCOUNT_TTL = 3600
+
+_next_queues_shared: dict[tuple, tuple[float, set[str]]] = {}
+_next_queues_lock = threading.Lock()
 # Bump when build_thread_buckets logic changes: entries are keyed by
 # meta_rev_id, so logic changes would otherwise never re-apply to
 # unchanged changes.
@@ -104,6 +112,7 @@ class GerritFetcher:
         self._pool = concurrent.futures.ThreadPoolExecutor(
             max_workers=ENRICH_WORKERS, thread_name_prefix="gd-fetch")
         self._me: dict | None = None
+        self._me_at = 0.0
 
     def close(self) -> None:
         self._pool.shutdown(wait=False, cancel_futures=True)
@@ -197,12 +206,16 @@ class GerritFetcher:
         raise RuntimeError(f"{what}: {last_exc}") from last_exc
 
     def whoami(self) -> dict:
-        """Resolve the dashboard's target account (cached across failures)."""
+        """Resolve the dashboard's target account: asked again after
+        ACCOUNT_TTL, and the last answer kept across failures."""
+        if self._me is not None and time.time() - self._me_at < ACCOUNT_TTL:
+            return self._me
         ref = quote(str(self.target), safe="") if self.target else "self"
         try:
             me = self._with_retry(lambda: self._client().rest.get(f"/accounts/{ref}"),
                                   f"GET /accounts/{ref}")
             self._me = me
+            self._me_at = time.time()
             return me
         except RuntimeError:
             if self._me is not None:
@@ -263,6 +276,12 @@ class GerritFetcher:
         queues = [(p, b) for p, b in self.config.next_queues
                   if not self.config.projects or p in self.config.projects]
         for project, branch in queues:
+            key = (str(self.config.data_dir), project, branch)
+            with _next_queues_lock:
+                hit = _next_queues_shared.get(key)
+            if hit and time.time() - hit[0] < NEXT_QUEUE_TTL:
+                out[(project, branch)] = set(hit[1])
+                continue
             path = (f"/plugins/gitiles/{quote(project, safe='')}/+log/"
                     f"refs/heads/{branch}..refs/heads/{branch}-next?format=JSON&n=300")
             try:
@@ -277,13 +296,32 @@ class GerritFetcher:
                 if m:
                     ids.add(m.group(1))
             out[(project, branch)] = ids
+            with _next_queues_lock:
+                _next_queues_shared[key] = (time.time(), set(ids))
         return out
+
+    # -- comments ----------------------------------------------------------
+
+    def comments(self, number: int, meta_rev_id: str | None) -> dict:
+        """A change's comments, fetched once per version of the change: the
+        board's threads, the Timeline and a row's History share them
+        (change_cache), so none of them asks Gerrit again for what another
+        already has."""
+        hit = self.cache.get_comments(number, meta_rev_id)
+        if hit is not None:
+            return hit
+        data = self._with_retry(
+            lambda: self._client().rest.get(f"/changes/{number}/comments"),
+            f"GET comments {number}")
+        if meta_rev_id:
+            self.cache.put_comments(number, meta_rev_id, data)
+        return data
 
     # -- thread buckets ----------------------------------------------------
 
-    def _fetch_threads(self, number: int, my_id: int, aliases: tuple = ()) -> dict:
-        comments = self._client().get_comments(number)
-        return build_thread_buckets(comments, my_id, aliases)
+    def _fetch_threads(self, number: int, my_id: int, aliases: tuple = (),
+                       meta_rev_id: str | None = None) -> dict:
+        return build_thread_buckets(self.comments(number, meta_rev_id), my_id, aliases)
 
     def enrich_threads(self, changes: dict[int, dict], my_id: int,
                        aliases: tuple = (), prune: bool = True,
@@ -304,7 +342,8 @@ class GerritFetcher:
                 todo.append(number)
 
         if todo:
-            futures = {self._pool.submit(self._fetch_threads, n, my_id, aliases): n
+            futures = {self._pool.submit(self._fetch_threads, n, my_id, aliases,
+                                         changes[n].get("meta_rev_id")): n
                        for n in todo}
             completed = 0
             for fut in concurrent.futures.as_completed(futures):

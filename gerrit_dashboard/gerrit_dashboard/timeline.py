@@ -1371,9 +1371,13 @@ def sync_board(fetcher, history, config, user: str, watch: list[int],
         stale = prev.get("v") != EXTRACT_VERSION
         comments = None
         if count and (stale or prev.get("comments") != count):
-            comments = fetcher._with_retry(
-                lambda: fetcher._client().rest.get(f"/changes/{n}/comments"),
-                f"GET comments {n}")
+            if hasattr(fetcher, "comments"):
+                # shared with the board's threads and the History: once per version
+                comments = fetcher.comments(n, detail.get("meta_rev_id"))
+            else:
+                comments = fetcher._with_retry(
+                    lambda: fetcher._client().rest.get(f"/changes/{n}/comments"),
+                    f"GET comments {n}")
         events = extract_events(detail, comments, since=hist_start)
         history.ingest(n, detail.get("meta_rev_id"), gerrit_ts(detail.get("updated")),
                        count if (comments is not None or not count) else prev.get("comments"),

@@ -820,15 +820,9 @@ def create_app(config: Config | None = None, start_refresher: bool = True) -> Fl
         if ((cfg.projects and change.get("project") not in cfg.projects)
                 or (not cfg.show_private and change.get("is_private"))):
             return None, None
-        comments = cache.get_comments(number, change.get("meta_rev_id"))
-        if comments is None:
-            comments = {}
-            if change.get("total_comment_count"):
-                comments = ctx.fetcher._with_retry(
-                    lambda: ctx.fetcher._client().rest.get(f"/changes/{number}/comments"),
-                    f"GET comments {number}")
-            cache.put_comments(number, change.get("meta_rev_id"), comments)
-        return change, comments
+        if not change.get("total_comment_count"):
+            return change, {}
+        return change, ctx.fetcher.comments(number, change.get("meta_rev_id"))
 
     @app.route("/<user>/timeline/change")
     def timeline_change(user: str):

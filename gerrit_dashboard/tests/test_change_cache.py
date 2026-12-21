@@ -55,3 +55,49 @@ class TestDetails:
         again = f.details(listed)
         assert [c.split("?")[0] for c in calls] == ["/changes/2"]
         assert again[1] == first[1]
+
+
+class TestShared:
+    """What one part fetched, the others reuse."""
+
+    def _fetcher(self, tmp_path, user="me"):
+        cfg = Config()
+        cfg.data_dir = tmp_path
+        f = GerritFetcher(cfg, user_store(tmp_path, user), target=user)
+        calls = []
+
+        def get(path):
+            calls.append(path)
+            if path.startswith("/accounts/"):
+                return {"_account_id": 1, "username": user}
+            if "/+log/" in path:
+                return {"log": []}
+            return {"f.c": [{"id": "c1", "message": "hi"}]}
+
+        f._client = lambda: SimpleNamespace(rest=SimpleNamespace(get=get), username=user)
+        return f, calls
+
+    def test_comments_once_per_version(self, tmp_path):
+        a, calls = self._fetcher(tmp_path, "me")
+        b, _ = self._fetcher(tmp_path, "other")      # another board, same instance
+        b._client = a._client
+        a.comments(5, "v1")
+        b._fetch_threads(5, 1, (), "v1")             # the board's threads: no new request
+        a.comments(5, "v1")                          # the Timeline / History: none either
+        assert calls == ["/changes/5/comments"]
+        a.comments(5, "v2")                          # the change moved: fetched again
+        assert calls == ["/changes/5/comments"] * 2
+
+    def test_landing_queue_shared_by_the_boards(self, tmp_path):
+        a, calls = self._fetcher(tmp_path, "me")
+        b, _ = self._fetcher(tmp_path, "other")
+        b._client = a._client
+        a.fetch_next_queues()
+        b.fetch_next_queues()
+        assert sum("/+log/" in c for c in calls) == 1
+
+    def test_account_looked_up_once_an_hour(self, tmp_path):
+        a, calls = self._fetcher(tmp_path)
+        a.whoami()
+        a.whoami()
+        assert calls == ["/accounts/me"]
