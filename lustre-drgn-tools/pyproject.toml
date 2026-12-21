@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "lustre-drgn-tools"
-version = "0.6.0"
+version = "0.7.0"
 description = "Drgn-based Lustre vmcore analysis tools"
 requires-python = ">=3.8"
 dependencies = ["drgn"]
