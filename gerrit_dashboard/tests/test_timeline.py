@@ -395,6 +395,18 @@ class TestFeed:
             msg("j", t[1], jenkins, "Patch Set 3: Verified+1\n\nBuild Successful", ps=3)]))
         assert [c for d in build_feed(h, "me", ME, view="date")["days"] for c in d["cards"]] == []
 
+    def test_a_day_is_in_time_order(self, tmp_path):
+        """By date means by date: a review at 19:00 comes before your own
+        change at 15:00, whatever section either would be in."""
+        h = History(tmp_path)
+        h.update_board("me", account_id=ME, read_upto="2026-12-20 00:00:00")
+        early = time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(time.time() - 3600))
+        late = time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(time.time() - 60))
+        _ingest(h, change(1, owner=MYSELF, messages=[msg("a", early, ALICE, "Patch Set 1:\n\nmine")]))
+        _ingest(h, change(2, reviewers=REV, messages=[msg("b", late, BOB, "Patch Set 1:\n\ntheirs")]))
+        cards = [c for d in build_feed(h, "me", ME, view="date")["days"] for c in d["cards"]]
+        assert [c["number"] for c in cards] == [2, 1]
+
     def test_bad_tz_falls_back(self, tmp_path):
         h = History(tmp_path)
         h.update_board("me", account_id=ME)

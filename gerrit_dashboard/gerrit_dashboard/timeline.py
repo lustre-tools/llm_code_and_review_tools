@@ -1246,8 +1246,8 @@ def build_feed(history, user: str, me: int, *, aliases: tuple = (), watch: set[i
     d = end_day - dt.timedelta(days=1)
     while d >= start_day:
         key = d.isoformat()
+        # A day is in time order, newest first -- nothing else ("By date").
         cards = sorted(by_day.get(key, []), key=lambda c: c["latest"], reverse=True)
-        cards.sort(key=lambda c: TIERS.index(c["tier"]))
         label = ("Today" if d == today else "Yesterday" if d == today - dt.timedelta(days=1)
                  else d.strftime("%A %d %B"))
         short = label if d >= today - dt.timedelta(days=1) else d.strftime("%a %d")
