@@ -1,9 +1,11 @@
 """Gerrit data acquisition.
 
-Five list queries (one HTTP round-trip each, paginated) cover every
-section; /comments enrichment runs only for changes we are responsible
-for and is cached by meta_rev_id (NoteDb bumps it on every update, so
-an unchanged change costs nothing).
+Five list queries cover every section.  They ask for nothing extra (a
+few KB); each change is then fetched in full only when its meta_rev_id
+moved since it was last fetched (NoteDb bumps it on every update), from
+a cache the Timeline shares (change_cache).  /comments enrichment runs
+only for changes we are responsible for and is cached the same way, so
+an unchanged change costs nothing.
 
 Strictly read-only: GETs only, by construction — this module never
 issues anything else.
@@ -22,6 +24,7 @@ from urllib.parse import quote
 import requests
 from gerrit_cli.client import GerritCommentsClient, GerritConfigError
 
+from .change_cache import DETAIL_OPTIONS, shared_cache
 from .ci_parse import is_bot, is_review_bot
 from .config import Config
 from .store import Store
@@ -41,6 +44,8 @@ QUERY_OPTIONS = [
 
 PAGE_SIZE = 200
 ENRICH_WORKERS = 8
+# Full-change fetches at once: what moved since the last refresh.
+DETAIL_WORKERS = 4
 # Bump when build_thread_buckets logic changes: entries are keyed by
 # meta_rev_id, so logic changes would otherwise never re-apply to
 # unchanged changes.
@@ -102,6 +107,53 @@ class GerritFetcher:
 
     def close(self) -> None:
         self._pool.shutdown(wait=False, cancel_futures=True)
+
+    @property
+    def cache(self):
+        return shared_cache(self.config.data_dir)
+
+    def _fetch_detail(self, number: int) -> dict | None:
+        opts = "&".join(f"o={o}" for o in DETAIL_OPTIONS)
+        try:
+            change = self._with_retry(
+                lambda: self._client().rest.get(f"/changes/{number}?{opts}"),
+                f"GET change {number}")
+        except NotAvailable:
+            return None  # gone (or unreadable) since it was listed
+        change.setdefault("_number", number)
+        self.cache.put(change)
+        return change
+
+    def details(self, listed: list[dict], progress=None) -> dict[int, dict]:
+        """{number: full change} for changes listed without options: from
+        the cache where meta_rev_id has not moved, else fetched.
+
+        progress(done, todo) is called as fetches finish.  A fetch that
+        fails raises, as a failed list query does: a partial bundle would
+        overwrite the last good snapshot with gutted sections.
+        """
+        out: dict[int, dict] = {}
+        todo: list[int] = []
+        for c in listed:
+            n = c.get("_number")
+            if n is None or n in out or n in todo:
+                continue
+            hit = self.cache.get(n, c.get("meta_rev_id"))
+            if hit is not None:
+                out[n] = hit
+            else:
+                todo.append(n)
+        if todo:
+            with concurrent.futures.ThreadPoolExecutor(
+                    max_workers=DETAIL_WORKERS, thread_name_prefix="gd-detail") as pool:
+                futures = {pool.submit(self._fetch_detail, n): n for n in todo}
+                for k, fut in enumerate(concurrent.futures.as_completed(futures), 1):
+                    change = fut.result()
+                    if change is not None:
+                        out[futures[fut]] = change
+                    if progress:
+                        progress(k, len(todo))
+        return out
 
     def _project_clause(self) -> str:
         """Query suffix restricting results to the configured projects."""
@@ -181,17 +233,20 @@ class GerritFetcher:
         the credentials cannot read it — so the caller can stop asking.
         'error' is transient and worth retrying on the next refresh.
         """
-        opts = "&".join(f"o={o}" for o in QUERY_OPTIONS)
+        opts = "&".join(f"o={o}" for o in DETAIL_OPTIONS)
 
         def _get() -> dict:
             return self._client().rest.get(f"/changes/{number}?{opts}")
 
         try:
-            return self._with_retry(_get, f"GET change {number}"), "ok"
+            change = self._with_retry(_get, f"GET change {number}")
         except NotAvailable:
             return None, "missing"
         except RuntimeError:
             return None, "error"
+        change.setdefault("_number", number)
+        self.cache.put(change)
+        return change, "ok"
 
     def fetch_change(self, number: int) -> dict | None:
         """Fetch one change with full dashboard options (any status, incl. WIP)."""
@@ -325,8 +380,10 @@ class GerritFetcher:
             ("cc", f"cc:{u} -owner:{u} status:open{pc}"),
             ("carry", f"status:open -owner:{u} (uploader:{u} OR committer:{u} OR author:{u}){pc}"),
         ]
+        # The lists ask for nothing extra; the changes come from details().
+        listed: list[tuple[str, list[dict]]] = []
         for role, q in queries:
-            add(self.query_all(q), role)
+            listed.append((role, self.query_all(q, options=[])))
             tick(f"changes: {role}")
 
         # Stars are only readable for the authenticated account.
@@ -343,13 +400,47 @@ class GerritFetcher:
         # Recently landed work (own + carried) — the encouraging part of
         # the dashboard.  Non-fatal: a failure only loses this section.
         try:
-            add(self.query_all(f"status:merged -age:30d (owner:{u} OR uploader:{u}){pc}"), "merged")
+            listed.append(("merged", self.query_all(
+                f"status:merged -age:30d (owner:{u} OR uploader:{u}){pc}", options=[])))
         except RuntimeError as exc:
             errors.append(str(exc))
         tick("merged")
 
         watchlist = self.store.load_watchlist()
         watched = {e["number"] for e in watchlist}
+        # Watchlist entries the role lists do not cover (merged, abandoned,
+        # someone else's): listed by number, in one query per 50.
+        covered = {c.get("_number") for _, batch in listed for c in batch}
+        extra = sorted(n for n in watched if n not in covered)
+        for i in range(0, len(extra), 50):
+            chunk = extra[i:i + 50]
+            try:
+                listed.append(("watch-extra", self.query_all(
+                    "(" + " OR ".join(f"change:{n}" for n in chunk) + f"){pc}", options=[])))
+            except RuntimeError as exc:
+                errors.append(str(exc))
+
+        # Then the changes in full: only those whose meta_rev_id moved are
+        # fetched; the progress bar grows by that many.
+        fetched = 0
+
+        def details_progress(k: int, todo: int) -> None:
+            nonlocal total, fetched
+            if k == 1:
+                total += todo
+            fetched = k
+            report("changes that moved", done + k, total)
+
+        full = self.details([c for _, batch in listed for c in batch], progress=details_progress)
+        done += fetched
+        for role, batch in listed:
+            fulls = [full[c["_number"]] for c in batch if c.get("_number") in full]
+            if role == "watch-extra":
+                for c in fulls:
+                    changes.setdefault(c["_number"], c)
+            else:
+                add(fulls, role)
+
         # Entries to unwatch: gone, or not servable by this instance.
         drop: set[int] = set()
         missing = [n for n in watched if n not in changes]
