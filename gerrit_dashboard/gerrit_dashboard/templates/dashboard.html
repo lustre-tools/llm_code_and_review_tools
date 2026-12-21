@@ -271,6 +271,7 @@
 
   footer.gd-foot { color: var(--tlc-muted); margin-top: var(--tlc-space-6); border-top: 1px solid var(--tlc-border); padding-top: var(--tlc-space-3); }
 </style>
+{% if not static_mode %}<link rel="stylesheet" href="{{ url_for('static', filename='timeline/timeline.css') }}">{% endif %}
 </head>
 <body>
 {# writable: the live app (a static export has no endpoints to call). #}
@@ -333,6 +334,7 @@
 </div>
 
 <nav class="tabs" id="gd-tabs" aria-label="Board sections">
+  {% if not static_mode %}<button data-tab="timeline" id="gd-tab-timeline" title="What happened on your changes">Timeline<span class="tcount" id="gd-tl-count">…</span></button>{% endif %}
   <button data-tab="action" class="{{ 'attn' if k.action }}">Action<span class="tcount">{{ k.action }}</span></button>
   <button data-tab="pings" class="{{ 'attn' if k.pings }}">Mentions<span class="tcount">{{ k.pings_open }}</span></button>
   <button data-tab="watchlist">Watchlist<span class="tcount">{{ k.watch }}</span></button>
@@ -411,7 +413,7 @@
 {%- endmacro %}
 
 {% macro row(r, show_owner=False, watch=False, open_detail=False, merged=False, pings_only=False) %}
-<details class="row {{ r.tone }}{{ ' is-hidden' if r.hidden }}" data-branch="{{ r.branch }}" {% if r.hidden %}data-hidden="1"{% endif %} {{ 'open' if open_detail }}>
+<details class="row {{ r.tone }}{{ ' is-hidden' if r.hidden }}" data-branch="{{ r.branch }}" data-number="{{ r.number }}" {% if r.hidden %}data-hidden="1"{% endif %} {{ 'open' if open_detail }}>
   <summary>
     <div class="rgrid">
       <a class="num" href="{{ r.url }}" target="_blank" rel="noopener" title="open in Gerrit">{{ r.number }}</a>
@@ -589,6 +591,9 @@
         {% endif %}
       </div>
     {% endif %}
+    {% if not static_mode %}
+      <details class="tl-history" data-change="{{ r.number }}"><summary>History</summary><div class="tl-history-body">loading…</div></details>
+    {% endif %}
     {% if r.commit_msg and not pings_only %}
       <details class="cmsg"><summary>commit message</summary><pre>{{ r.commit_msg }}</pre></details>
     {% endif %}
@@ -637,6 +642,12 @@
     <div class="empty">no open changes</div>
   {% endfor %}
 {% endmacro %}
+
+{% if not static_mode %}
+<section id="tab-timeline" class="tabpane">
+  <div id="gd-tl" data-base="{{ url_for('index', user=user) }}"><p class="tl-loading">Checking Gerrit for news…</p></div>
+</section>
+{% endif %}
 
 <section id="tab-action" class="tabpane">
   <div class="sechead"><h2>Needs your action</h2>
@@ -779,8 +790,9 @@
       b.addEventListener('click', () => { setTab(b.getAttribute('data-tab')); window.scrollTo(0, 0); }));
     document.querySelectorAll('.kpi[data-tab]').forEach(k =>
       k.addEventListener('click', () => setTab(k.getAttribute('data-tab'))));
-    let saved = 'action';
-    try { saved = localStorage.getItem(LSKEY + '-tab') || 'action'; } catch (e) {}
+    const first = document.getElementById('tab-timeline') ? 'timeline' : 'action';
+    let saved = first;
+    try { saved = localStorage.getItem(LSKEY + '-tab') || first; } catch (e) {}
     setTab(saved);
   }
 
@@ -1084,5 +1096,6 @@
     });
   }
 </script>
+{% if not static_mode %}<script src="{{ url_for('static', filename='timeline/timeline.js') }}"></script>{% endif %}
 </body>
 </html>

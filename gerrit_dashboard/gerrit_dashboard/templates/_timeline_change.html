@@ -1,0 +1,14 @@
+{#- One change's History, in its row on the board (timeline.change_history):
+    every day since it was created, newest first, the Timeline's entries. -#}
+{%- import "_timeline_macros.html" as m -%}
+<div class="tl tl-change">
+{%- for d in hist.days %}
+  <div class="tl-hday">{{ d.label }}</div>
+  <ol class="tl-items">
+    {%- for i in d['items'] %}{{ m.item(hist.card, i) }}{% endfor %}
+    {%- if d.hidden.n %}<li class="tl-bots"><details class="tl-hid" data-full="1" data-change="{{ hist.card.number }}" data-since="{{ d.hidden.since }}" data-until="{{ d.hidden.until }}"><summary>+ {{ d.hidden.n }} hidden, no vote ({{ d.hidden.what }})</summary><div class="tl-hid-list">loading…</div></details></li>{% endif %}
+  </ol>
+{%- else %}
+  <p class="tl-muted">Nothing has happened on this change yet.</p>
+{%- endfor %}
+</div>

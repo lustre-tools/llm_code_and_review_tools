@@ -1,0 +1,108 @@
+{#- The Timeline's building blocks, shared by the Timeline tab
+    (_timeline.html) and each change's History on the board
+    (_timeline_change.html). -#}
+{%- set ROLE = {'owner': 'your change', 'carry': 'carrying', 'reviewer': 'reviewer',
+                'cc': 'CC', 'watch': 'watching', 'none': ''} -%}
+
+{%- macro comment_url(card, c) -%}
+{{ card.url }}/comment/{{ c.id }}/
+{%- endmacro -%}
+
+{%- macro text(t, cls='') -%}
+{%- if t %}<div class="tl-text{{ ' ' + cls if cls }}{{ ' tl-clamp' if t|length > 600 or t.count('\n') > 7 }}">{{ t }}</div>{% endif -%}
+{%- endmacro -%}
+
+{%- macro comments(card, i) -%}
+{%- set shown = i.comments if i.comments|length <= 4 else i.comments[:3] -%}
+{%- for c in shown %}{{ one_comment(card, c) }}{% endfor %}
+{%- if i.comments|length > 4 %}
+<details class="tl-fold tl-morecom"><summary>{{ i.comments|length - 3 }} more comments{% if i.comments[3:]|selectattr('to_me')|list %} <span class="tl-badge">incl. replies to you</span>{% endif %}</summary>
+{%- for c in i.comments[3:] %}{{ one_comment(card, c) }}{% endfor %}
+</details>
+{%- endif %}
+{%- endmacro -%}
+
+{%- macro one_comment(card, c) -%}
+{%- for c in [c] %}
+<div class="tl-com{{ ' to-me' if c.to_me }}">
+  <a class="loc" href="{{ comment_url(card, c) }}" target="_blank" rel="noopener">{% if c.path %}{{ c.path ~ ((':' ~ c.line) if c.line else '') }} · {% endif %}PS{{ c.ps }}</a>
+  {%- if c.unresolved %}<span class="open">unresolved</span>{% endif %}
+  {%- if c.to_me %}<span class="tl-badge">reply to you</span>{% endif %}
+  {%- if c.parent %}
+  <details class="tl-parent"><summary>{{ c.parent.who }}: {{ c.parent.text|truncate(110, True, '…') }}</summary>{{ text(c.parent.text) }}</details>
+  {%- endif %}
+  {{ text(c.text) }}
+  {%- if c.id %}
+  <details class="tl-thread" data-change="{{ card.number }}" data-comment="{{ c.id }}"><summary>whole thread</summary><div class="tl-thread-list">loading…</div></details>
+  {%- endif %}
+</div>
+{%- endfor %}
+{%- endmacro -%}
+
+{#- Who, and how they voted, as one chip: "Maloo +1", "Alex Example -1"
+    (green / red).  Without a vote just the name.  Labels other than
+    votes (Patch-Lock, ...) follow as grey marks. -#}
+{%- macro who_votes(who, vs, marks=(), note='', sm=False) -%}
+{%- if vs %}{% for v in vs %}<span class="tl-vote{{ ' sm' if sm }} {{ v.cls }}{{ ' gone' if v.gone }}" title="{{ v.title }}{% if v.gone %}, no longer counts: {{ v.gone }}{% endif %}">{% if loop.first %}{{ who }} {% endif %}{{ v.short }}</span>{% if v.gone and not note %}<span class="tl-note">{{ v.gone }}</span>{% endif %}{% endfor %}
+{%- else %}<span class="who">{{ who }}</span>{% endif %}
+{%- for m in marks or () %}<span class="tl-mark">{{ m }}</span>{% endfor -%}
+{%- endmacro -%}
+
+{%- macro item(card, i) -%}
+{%- if i.show == 'folded' %}
+<li class="tl-it fold"><span class="t">{{ i.when }}</span>
+  <details class="tl-fold"><summary>{% if i.ai is defined %}<span class="who">{{ i.bot_name }}</span> <span class="ai">{{ i.ai }}</span>{% if i.posted_by %} <span class="tl-muted">(posted by {{ i.posted_by }})</span>{% endif %}{% elif i.more %}<span class="who">{{ i.who }}</span> {{ i.more|length + 1 }} messages{% else %}<span class="who">{{ i.who }}</span> {{ i.label }}{% endif %}</summary>
+    {{ text(i.text) }}{{ comments(card, i) }}
+    {%- for m in i.more %}<div class="tl-more-msg"><span class="tl-muted">{{ m.when }}</span>{{ text(m.text) }}{{ comments(card, m) }}</div>{% endfor %}
+  </details>
+</li>
+{%- elif i.show == 'quiet' %}
+{%- if i.cls == 'bot' %}
+<li class="tl-it quiet bot{{ ' ci-good' if i.ci == 'good' }}{{ ' ci-badq' if i.ci == 'bad' and not i.note }}{{ ' stale' if i.note }}"><span class="t">{{ i.when }}</span>{{ who_votes(i.who, i.votes, i.marks, i.note) }}{% if i.line %} <span class="what">{{ i.line }}</span>{% endif %}{% if i.note %} <span class="tl-note">({{ i.note }})</span>{% endif %}</li>
+{%- else %}
+<li class="tl-it quiet"><span class="t">{{ i.when }}</span>{% if i.kind == 'review' and (i.marks or i.votes) %}{{ who_votes(i.who, i.votes, i.marks, i.note) }}{% if i.note %} <span class="tl-note">({{ i.note }})</span>{% endif %}{% else %}<span class="who">{{ i.who }}</span> <span class="what">{{ i.label }}</span>{% endif %}</li>
+{%- endif %}
+{%- elif i.show == 'own' %}
+<li class="tl-it own"><span class="t">{{ i.when }}</span>{{ who_votes('You', i.votes, i.marks, i.note) }} <span class="what">{{ i.rest if (i.votes or i.marks) else i.label }}</span>
+  {%- if i.kind == 'review' and (i.text or i.comments) %}
+  <details class="tl-fold"><summary>what you wrote</summary>{{ text(i.text) }}{{ comments(card, i) }}</details>
+  {%- endif %}
+</li>
+{%- elif i.ci == 'bad' %}
+<li class="tl-it ci-bad"><span class="t">{{ i.when }}</span>{{ who_votes(i.who, i.votes, i.marks) }} <span class="what">{{ i.line or i.reason }}</span></li>
+{%- elif i.kind == 'review' %}
+<li class="tl-it"><span class="t">{{ i.when }}</span>{{ who_votes(i.who, i.votes, i.marks, i.note) }}
+  {%- if i.why and i.why != 'on your change' %}<span class="tl-badge">{{ i.why }}</span>{% endif %}
+  {{ text(i.text) }}{{ comments(card, i) }}
+</li>
+{%- else %}
+<li class="tl-it"><span class="t">{{ i.when }}</span><span class="who">{{ i.who }}</span> <span class="what">{{ i.label }}</span></li>
+{%- endif %}
+{%- endmacro -%}
+
+{%- macro card(c, open=False) -%}
+<details class="tl-card t-{{ c.tier }}{{ ' unread' if c.unread }}{{ ' ci-bad' if c.ci_bad }}" data-change="{{ c.number }}" data-latest="{{ c.latest }}" data-earliest="{{ c.earliest }}" data-branch="{{ c.branch }}" data-url="{{ c.url }}"{{ ' open' if open }}>
+  <summary>
+    <div class="tl-ch">
+      <a class="num" href="{{ c.url }}" target="_blank" rel="noopener" title="Open in Gerrit (o)">{{ c.number }}</a>
+      <div class="tl-title">
+        <div class="subj">{{ c.subject }}</div>
+        <div class="tl-line2"><span class="tl-meta">{% if ROLE[c.role] %}<span class="tl-role r-{{ c.role }}">{{ ROLE[c.role] }}</span>{% endif %}{% if c.role not in ('owner',) %}{{ c.owner }} · {% endif %}<span class="branch">{{ c.project.split('/')[0] }}:{{ c.branch }}</span>{% if c.wip %} · WIP{% endif %}{% if c.status == 'MERGED' %} · merged{% elif c.status == 'ABANDONED' %} · abandoned{% endif %}</span>
+        {% if c.summary.parts %}<span class="tl-sum">
+          {%- for p in c.summary.parts %}{% if not loop.first %} · {% endif %}<span class="{{ 'tl-sum-bad' if p.cls == 'bad' }}{{ 'tl-sum-stale' if p.cls == 'stale' }}">{% if p.who and p.votes %}{{ who_votes(p.who, p.votes, note='summary', sm=True) }}{% elif p.who %}<b>{{ p.who }}</b>{% endif %}{% if p.text %} {{ p.text }}{% endif %}</span>{% endfor %}
+          {%- if c.summary.more %} · +{{ c.summary.more }} more{% endif %}</span>{% endif %}</div>
+      </div>
+      {% if c.why %}<span class="tl-why{{ ' w-bad' if c.why == 'CI' }}">{{ c.why }}</span>{% else %}<span></span>{% endif %}
+      <span class="tl-time">{{ c.latest_time }}</span>
+      <button type="button" class="tl-state" title="Show its state from the board: CI, reviews, what blocks it (s)" aria-pressed="false">state</button>
+      <button type="button" class="tl-read" title="{{ 'Mark read (x)' if c.unread else 'Mark unread (x)' }}" aria-label="{{ 'Mark read' if c.unread else 'Mark unread' }}"></button>
+    </div>
+  </summary>
+  <div class="tl-row-slot" hidden></div>
+  <ol class="tl-items">
+    {%- for i in c['items'] %}{{ item(c, i) }}{% endfor %}
+    {%- if c.hidden.n %}<li class="tl-bots"><details class="tl-hid" data-change="{{ c.number }}" data-since="{{ c.hidden.since }}" data-until="{{ c.hidden.until }}"><summary>+ {{ c.hidden.n }} hidden, no vote ({{ c.hidden.what }})</summary><div class="tl-hid-list">loading…</div></details></li>{% endif %}
+  </ol>
+</details>
+{%- endmacro -%}
+

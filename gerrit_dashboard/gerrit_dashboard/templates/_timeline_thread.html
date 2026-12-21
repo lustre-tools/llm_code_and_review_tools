@@ -1,0 +1,11 @@
+{#- One comment thread, whole, oldest first (timeline.thread_of). -#}
+{%- for c in thread %}
+<div class="tl-th-it{{ ' this' if c.id == current }}">
+  <span class="t">{{ c.when }}</span> <span class="who">{{ c.who.name }}</span>
+  <span class="tl-muted">{% if c.path %}{{ c.path }}{% if c.line %}:{{ c.line }}{% endif %} · {% endif %}PS{{ c.ps }}</span>
+  {%- if c.unresolved and loop.last %} <span class="open">unresolved</span>{% endif %}
+  <div class="tl-text">{{ c.text }}</div>
+</div>
+{%- else %}
+<p class="tl-muted">This thread is not in the timeline history yet (it fills in on the next check of Gerrit).</p>
+{%- endfor %}

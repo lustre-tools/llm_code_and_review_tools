@@ -20,6 +20,7 @@ worker (flask dev server, or `gunicorn -w 1 'gerrit_dashboard.app:create_app()'`
 from __future__ import annotations
 
 import base64
+import datetime
 import functools
 import logging
 import re
@@ -27,6 +28,7 @@ import threading
 import time
 from collections import OrderedDict
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from flask import (Flask, abort, has_request_context, jsonify, redirect, render_template,
                    request, url_for)
@@ -37,7 +39,11 @@ from . import __version__
 from .classify import build_snapshot
 from .config import Config
 from .fetcher import GerritFetcher
+from .history import History
 from .store import SAFE_USERNAME_RE, list_boards, user_store
+from .timeline import (build_feed, change_history, extract_events, flat_comments, hidden_events,
+                       sync_board, thread_of)
+from .timeline import change_info as timeline_change_info
 
 log = logging.getLogger(__name__)
 
@@ -51,6 +57,9 @@ NEGATIVE_TTL = 300
 # Hard cap on the resolver caches so a flood of distinct unknown tokens
 # cannot grow process memory without bound (LRU-evicted beyond this).
 RESOLVER_CACHE_MAX = 4096
+
+_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_TS_RE = re.compile(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$")
 
 # Lowest auto-refresh interval the UI offers and the API accepts.  A
 # stored value below it (hand-edited, written by an older version, or
@@ -113,6 +122,19 @@ class AppState:
         return max(0.0, self.last_refresh_at + min_seconds - time.time())
 
 
+class TimelineState:
+    """A board's timeline sync: at most one runs, and not more often than
+    the configured floor, however often the page is opened."""
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.running = False
+        self.progress: dict | None = None
+        self.error: str | None = None
+        self.finished_at = 0.0
+        self.result: dict | None = None
+
+
 class UserCtx:
     """Everything belonging to one user's board.  Constructed OUTSIDE the
     registry lock (does disk I/O); start() is called only once the ctx
@@ -125,6 +147,7 @@ class UserCtx:
                                 migrate_legacy=(username == cfg.default_user))
         self.fetcher = GerritFetcher(cfg, self.store, target=username)
         self.state = AppState()
+        self.timeline = TimelineState()
         self.state.snapshot = self.store.load_snapshot(
             projects=cfg.projects, show_private=cfg.show_private)
         saved = self.store.load_settings().get("refresh_seconds")
@@ -298,6 +321,7 @@ def create_app(config: Config | None = None, start_refresher: bool = True) -> Fl
     resolver_lock = threading.Lock()    # guards accounts/negative (worker threads race)
     registry_lock = threading.Lock()
     resolver_holder: list[GerritCommentsClient] = []
+    history_holder: list[History] = []
     app.config["gd"] = {"config": cfg, "users": users, "registry_lock": registry_lock}
 
     @app.context_processor
@@ -646,6 +670,259 @@ def create_app(config: Config | None = None, start_refresher: bool = True) -> Fl
         except ValueError as exc:
             return ("", 303, {"Location": url_for("index", user=user, werr=str(exc))})
         return ("", 303, {"Location": url_for("index", user=user)})
+
+    # ---- Timeline --------------------------------------------------------------
+
+    def _history() -> History:
+        if not history_holder:
+            with registry_lock:
+                if not history_holder:
+                    history_holder.append(History(cfg.data_dir))
+        return history_holder[0]
+
+    def _me(ctx: UserCtx) -> tuple[int | None, tuple]:
+        """The board's account id and its @-mention aliases."""
+        me = ctx.fetcher._me
+        if me:
+            return me.get("_account_id"), (me.get("username", ""), me.get("email", ""),
+                                           me.get("name", ""))
+        acct = _history().board(ctx.username).get("account_id")
+        snap = (ctx.state.snapshot or {}).get("self") or {}
+        return acct or snap.get("account_id"), (snap.get("username", ""), "", snap.get("name", ""))
+
+    def _run_timeline_sync(ctx: UserCtx) -> None:
+        tl = ctx.timeline
+
+        def on_progress(phase: str, done: int, total: int) -> None:
+            with tl.lock:
+                tl.progress = {"phase": phase, "done": done, "total": total}
+
+        try:
+            watch = [e["number"] for e in ctx.store.load_watchlist()]
+            result = sync_board(ctx.fetcher, _history(), cfg, ctx.username, watch,
+                                progress=on_progress)
+            with tl.lock:
+                tl.result = result
+                tl.error = "; ".join(result["errors"][:3]) or None
+        except Exception as exc:  # noqa: BLE001 - shown on the tab, history stays
+            log.exception("timeline sync failed for %s", ctx.username)
+            with tl.lock:
+                tl.error = str(exc)
+        finally:
+            with tl.lock:
+                tl.running = False
+                tl.progress = None
+                tl.finished_at = time.time()
+
+    @app.route("/<user>/api/timeline/sync", methods=["POST"])
+    def timeline_sync(user: str):
+        blocked = _reject_write()
+        if blocked:
+            return blocked
+        ctx, resp = resolve_or_404(user)
+        if resp:
+            return resp
+        tl = ctx.timeline
+        with tl.lock:
+            fresh = time.time() - tl.finished_at < cfg.timeline_min_sync_seconds
+            if tl.running or fresh:
+                return jsonify({"started": False, "running": tl.running}), 200
+            tl.running = True
+            tl.error = None
+        threading.Thread(target=_run_timeline_sync, args=(ctx,),
+                         name=f"gd-timeline-{ctx.username}", daemon=True).start()
+        return jsonify({"started": True}), 202
+
+    @app.route("/<user>/api/timeline/status")
+    def timeline_status(user: str):
+        ctx, resp = resolve_or_404(user)
+        if resp:
+            return resp
+        tl = ctx.timeline
+        with tl.lock:
+            out = {"running": tl.running, "progress": tl.progress, "error": tl.error,
+                   "result": tl.result}
+        if not out["running"]:
+            me, aliases = _me(ctx)
+            if me:
+                watch = {e["number"] for e in ctx.store.load_watchlist()}
+                feed = build_feed(_history(), ctx.username, me, aliases=aliases, watch=watch,
+                                  days=1, owner_only_tags=tuple(cfg.owner_only_tags),
+                                  gerrit_url=cfg.gerrit_base_url)
+                out["unread"] = feed["unread_count"]
+        return jsonify(out)
+
+    @app.route("/<user>/api/timeline/read", methods=["POST"])
+    def timeline_read(user: str):
+        blocked = _reject_write()
+        if blocked:
+            return blocked
+        ctx, resp = resolve_or_404(user)
+        if resp:
+            return resp
+        payload = request.get_json(silent=True)
+        if not isinstance(payload, dict):
+            return jsonify({"error": "JSON body expected"}), 400
+        upto = payload.get("upto")
+        if not isinstance(upto, str) or not _TS_RE.match(upto):
+            return jsonify({"error": "upto must be 'YYYY-MM-DD HH:MM:SS'"}), 400
+        if payload.get("all"):
+            _history().mark_all_read(ctx.username, upto)
+            return jsonify({"ok": True})
+        change = payload.get("change")
+        if not isinstance(change, int) or change <= 0:
+            return jsonify({"error": "change must be a change number"}), 400
+        if payload.get("unread"):
+            # upto is then the card's earliest event: it and what follows is unread
+            before = (datetime.datetime.strptime(upto, "%Y-%m-%d %H:%M:%S")
+                      - datetime.timedelta(seconds=1)).strftime("%Y-%m-%d %H:%M:%S")
+            _history().mark_unread(ctx.username, change, before)
+        else:
+            _history().mark_read(ctx.username, change, upto)
+        return jsonify({"ok": True})
+
+    @app.route("/<user>/timeline")
+    def timeline(user: str):
+        ctx, resp = resolve_or_404(user)
+        if resp:
+            return resp
+        me, aliases = _me(ctx)
+        if not me:
+            return '<p class="tl-loading">The first check of Gerrit is still running.</p>'
+        before = request.args.get("before")
+        if before and not _DATE_RE.match(before):
+            before = None
+        view = "date" if request.args.get("view") == "date" else "new"
+        default_days = 3 if (before or view == "date") else 2
+        try:
+            days = min(31, max(1, int(request.args.get("days", default_days))))
+        except ValueError:
+            days = default_days
+        watch = {e["number"] for e in ctx.store.load_watchlist()}
+        feed = build_feed(_history(), ctx.username, me, aliases=aliases, watch=watch,
+                          tz=request.args.get("tz", "UTC")[:64], days=days, before=before,
+                          owner_only_tags=tuple(cfg.owner_only_tags),
+                          gerrit_url=cfg.gerrit_base_url, view=view)
+        return render_template("_timeline.html", feed=feed,
+                               only_days=request.args.get("only") == "days")
+
+    def _change_with_comments(ctx: UserCtx, number: int) -> tuple[dict | None, dict | None]:
+        """A change (as the board's refresh cached it, else fetched once) and
+        its comments (fetched once per version of the change).  None when
+        this instance does not serve it -- the same answer for "no such
+        change", so no other change can be probed through here."""
+        cache = ctx.fetcher.cache
+        change = cache.latest(number)
+        if change is None:
+            change, _status = ctx.fetcher.fetch_change_status(number)
+        if not change:
+            return None, None
+        if ((cfg.projects and change.get("project") not in cfg.projects)
+                or (not cfg.show_private and change.get("is_private"))):
+            return None, None
+        comments = cache.get_comments(number, change.get("meta_rev_id"))
+        if comments is None:
+            comments = {}
+            if change.get("total_comment_count"):
+                comments = ctx.fetcher._with_retry(
+                    lambda: ctx.fetcher._client().rest.get(f"/changes/{number}/comments"),
+                    f"GET comments {number}")
+            cache.put_comments(number, change.get("meta_rev_id"), comments)
+        return change, comments
+
+    @app.route("/<user>/timeline/change")
+    def timeline_change(user: str):
+        """One change's History (for its row on the board), from its creation."""
+        ctx, resp = resolve_or_404(user)
+        if resp:
+            return resp
+        me, aliases = _me(ctx)
+        try:
+            number = int(request.args.get("change", ""))
+        except ValueError:
+            return "change must be a number", 400
+        if not me:
+            return '<p class="tl-muted">The first check of Gerrit is still running.</p>'
+        try:
+            change, comments = _change_with_comments(ctx, number)
+        except Exception as exc:  # noqa: BLE001 - Gerrit away: say so in the row
+            log.warning("history of %s failed: %s", number, exc)
+            return '<p class="tl-muted">Gerrit did not answer; try again in a moment.</p>'
+        if change is None:
+            return '<p class="tl-muted">This change is not available here.</p>'
+        watch = {e["number"] for e in ctx.store.load_watchlist()}
+        hist = change_history(change, comments, me, aliases=aliases, watch=watch,
+                              tz=request.args.get("tz", "UTC")[:64],
+                              owner_only_tags=tuple(cfg.owner_only_tags),
+                              gerrit_url=cfg.gerrit_base_url)
+        return render_template("_timeline_change.html", hist=hist)
+
+    @app.route("/<user>/timeline/thread")
+    def timeline_thread(user: str):
+        """A comment's whole thread, from the timeline history (no Gerrit call)."""
+        ctx, resp = resolve_or_404(user)
+        if resp:
+            return resp
+        try:
+            number = int(request.args.get("change", ""))
+        except ValueError:
+            return "change must be a number", 400
+        comment = request.args.get("comment", "")[:200]
+        h = _history()
+        thread = []
+        if number in h.board_change_numbers(ctx.username):
+            thread = thread_of(h.change_comments(number), comment)
+        if not thread:
+            # a change's History on the board: its comments from the cache
+            try:
+                change, comments = _change_with_comments(ctx, number)
+            except Exception:  # noqa: BLE001
+                change, comments = None, None
+            if change is not None:
+                thread = thread_of(flat_comments(comments), comment)
+        tz = request.args.get("tz", "UTC")[:64]
+        try:
+            zone = ZoneInfo(tz)
+        except Exception:  # noqa: BLE001
+            zone = ZoneInfo("UTC")
+        for c in thread:
+            when = datetime.datetime.strptime(c["ts"], "%Y-%m-%d %H:%M:%S").replace(
+                tzinfo=datetime.timezone.utc).astimezone(zone)
+            c["when"] = when.strftime("%a %d %b %H:%M")
+        return render_template("_timeline_thread.html", thread=thread, current=comment)
+
+    @app.route("/<user>/timeline/hidden")
+    def timeline_hidden(user: str):
+        """What one Timeline card left out, each with the reason."""
+        ctx, resp = resolve_or_404(user)
+        if resp:
+            return resp
+        me, aliases = _me(ctx)
+        try:
+            number = int(request.args.get("change", ""))
+        except ValueError:
+            return "change must be a number", 400
+        since = request.args.get("since", "")
+        until = request.args.get("until", "")
+        if not me or not _TS_RE.match(since) or (until and not _TS_RE.match(until)):
+            return "since/until must be 'YYYY-MM-DD HH:MM:SS'", 400
+        watch = {e["number"] for e in ctx.store.load_watchlist()}
+        events = info = None
+        if request.args.get("full") == "1":
+            # a change's History on the board: from the cached change, not the timeline history
+            change, comments = _change_with_comments(ctx, number)
+            if change is None:
+                return render_template("_timeline_hidden.html", items=[])
+            events = extract_events(change, comments)
+            for ev in events:
+                ev["change"] = number
+            info = timeline_change_info(change)
+            info["floor_role"] = "cc"   # as change_history: the whole story
+        items = hidden_events(_history(), ctx.username, me, number, since, until,
+                              aliases=aliases, watch=watch,
+                              tz=request.args.get("tz", "UTC")[:64],
+                              owner_only_tags=tuple(cfg.owner_only_tags), events=events, info=info)
+        return render_template("_timeline_hidden.html", items=items)
 
     @app.route("/<user>/export")
     def export(user: str):
