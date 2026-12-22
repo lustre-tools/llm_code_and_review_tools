@@ -1047,6 +1047,12 @@ read. A failed account lookup ends the command with an error.
 gc reviewer-candidates 69833 --repo ~/lustre-release --email-domain ddn.com
 ```
 
+`--person NAME_OR_EMAIL` (repeatable) adds a `people` list: for each,
+where they stand (`listed` with rank, `cut by --limit`, `excluded: REASON`,
+or `no history on these files`) and their hold, read with `--load` or
+`--asked` even for someone the files' history never names (a series
+reviewer the change was asked to prefer).
+
 `--gatekeeper NAME_OR_EMAIL` (repeatable) names the person who lands the
 commits. That person is held as the gatekeeper in every window, marked
 `gatekeeper: true`. Any use turns off the guess that holds whoever has a

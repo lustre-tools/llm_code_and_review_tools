@@ -686,6 +686,73 @@ def _free(candidate):
     return not candidate.get("on_change") and candidate.get("score", 0) > 0
 
 
+def _person_match(person, entry):
+    """True when person (a name or an email) is entry, or one of its
+    aliases."""
+    from .maintainers import person_keys
+    wanted = set(person_keys([person], [person]))
+    aliases = entry.get("aliases") or {}
+    have = set(person_keys(
+        [entry.get("name")] + list(aliases.get("names") or []),
+        [entry.get("email")] + list(aliases.get("emails") or [])))
+    return bool(wanted & have)
+
+
+def _weigh_one(entry, client, asked, guess_gatekeeper, maintainers):
+    """Load (with a client) and hold for one person outside the list."""
+    from . import reviewer_load
+    if client is not None:
+        reviewer_load.add_gerrit_load(client, [entry])
+    reviewer_load.balance([entry], asked, guess_gatekeeper=guess_gatekeeper,
+                          maintainers=maintainers)
+
+
+def person_report(people, balanced, ranked_all, excluded, limit, weigh):
+    """One record per --person: where they stand and their hold.  balanced
+    is the weighed pool in final order, before the --limit cut; weigh, when
+    holds are read (--load or --asked), weighs someone outside that pool."""
+    out = []
+    for person in people:
+        record = {"person": person}
+        found = next((c for c in balanced if _person_match(person, c)), None)
+        if found is not None:
+            rank = balanced.index(found) + 1
+            record.update(name=found.get("name"), email=found.get("email"),
+                          where="listed" if not limit or rank <= limit
+                          else "cut by --limit", rank=rank)
+        else:
+            gone = next((e for e in excluded if _person_match(person, e)),
+                        None)
+            if gone is not None:
+                record.update(name=gone.get("name"), email=gone.get("email"),
+                              where="excluded: " + str(gone.get("reason")))
+                out.append(record)
+                continue
+            known = next((c for c in ranked_all if _person_match(person, c)),
+                         None)
+            if known is not None:
+                found = dict(known)
+                record["where"] = "below the weighed pool"
+            else:
+                found = {"name": "" if "@" in person else person,
+                         "email": person if "@" in person else "",
+                         "score": 0, "files": []}
+                record["where"] = "no history on these files"
+            if weigh:
+                weigh(found)
+            record.update(name=found.get("name"), email=found.get("email"))
+        for key in ("score", "on_change", "account_id", "load", "asked",
+                    "balanced"):
+            if found.get(key) is not None:
+                record[key] = found[key]
+        if weigh:
+            record["hold"] = found.get("hold") or None
+        else:
+            record["hold"] = "unknown: give --load or --asked to read holds"
+        out.append(record)
+    return out
+
+
 def cmd_reviewer_candidates(args):
     """Rank reviewer candidates for a change's files from git history."""
     command = "reviewer-candidates"
@@ -796,6 +863,7 @@ def cmd_reviewer_candidates(args):
         if domains:
             data["email_domains"] = domains
             data["domain_unchecked"] = unchecked
+        ranked_all = candidates
         if pool > 0:
             candidates = candidates[:pool]
         # Read before balancing: a listed maintainer is not held as the
@@ -817,6 +885,15 @@ def cmd_reviewer_candidates(args):
             if asked is not None:
                 data["asked_by"] = asked.get("by")
                 data["asked_generated_at"] = asked.get("generated_at")
+        people = getattr(args, "person", None) or []
+        if people:
+            # fb-0db49db0e879: a named series reviewer who never touched
+            # these files was in no list, so his hold could not be read.
+            people = person_report(
+                people, candidates, ranked_all, excluded, args.limit,
+                balancing and (lambda entry: _weigh_one(
+                    entry, client if load else None, asked,
+                    not gatekeepers, maintainers)))
         if args.limit > 0:
             if balancing:
                 # fb-704a1fad3491, fb-3affa57c47a6: the cut dropped held
@@ -875,6 +952,8 @@ def cmd_reviewer_candidates(args):
             data = compact_data(data, on_change)
         if hint:
             data["hint"] = hint
+        if people:
+            data["people"] = people
         output_success(data, command, pretty)
         sys.exit(ExitCode.SUCCESS)
     except ValueError as e:

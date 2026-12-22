@@ -569,3 +569,25 @@ def test_a_listed_maintainer_is_not_held_as_the_gatekeeper():
     assert guessed["hold"] is None
     assert named["hold"] is None
     assert other["hold"] == ["named as the gatekeeper who lands the commits"]
+
+
+def test_a_named_person_outside_the_history_gets_a_hold_state(
+    monkeypatch, capsys, repo, tmp_path,  # noqa: F811
+):
+    """fb-0db49db0e879: a series reviewer who never touched the files was
+    in no list, so the run could not read whether he was held."""
+    code, plain = _run(monkeypatch, capsys, repo)
+    top = plain["candidates"][0]
+    asks = tmp_path / "asks.json"
+    asks.write_text(json.dumps({"by": "Patrickbot", "people": [
+        {"email": "bzzz@example.com", "name": "Alex Z", "asked": 40,
+         "answered": 4, "pending": 36, "asked_14d": 5}]}))
+    code, data = _run(monkeypatch, capsys, repo, asked=str(asks),
+                      person=["bzzz@example.com", top["name"]])
+    assert code == 0
+    alex, listed = data["people"]
+    assert alex["where"] == "no history on these files"
+    assert "36 asks already waiting" in " ".join(alex["hold"])
+    assert listed["where"] == "listed" and listed["rank"] >= 1
+    code, data = _run(monkeypatch, capsys, repo, person=["bzzz@example.com"])
+    assert data["people"][0]["hold"].startswith("unknown")

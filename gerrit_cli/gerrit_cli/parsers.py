@@ -947,6 +947,12 @@ def add_reviewer_candidates_parser(subparsers):
                              "Fixes: lines first, marked fixes (author read "
                              "from --repo); the domain filter, exclusions "
                              "and holds still apply to them")
+    parser.add_argument("--person", action="append", metavar="NAME_OR_EMAIL",
+                        help="Report this person (repeatable) in a people "
+                             "list: listed with rank, cut by --limit, "
+                             "excluded, or no history on these files, and "
+                             "their hold (needs --load or --asked), even "
+                             "when the files' history never names them")
     parser.add_argument("--brief", action="store_true",
                         help="Files as bare paths, without per-file counts")
     parser.add_argument("--compact", action="store_true",
