@@ -1,4 +1,5 @@
-"""Project commands: roles, components, set-component, versions, set-fix-version."""
+"""Project commands: roles, components, set-component, versions, set-fix-version,
+set-affects-version."""
 
 import sys
 
@@ -272,6 +273,83 @@ def register(main):
             data = {
                 "issue_key": key,
                 "fix_versions_removed": list(versions),
+            }
+
+            envelope = success_response(data, command)
+            output_result(envelope, pretty)
+            sys.exit(ExitCode.SUCCESS)
+
+        except JiraToolError as e:
+            sys.exit(handle_error(e, command, pretty))
+        except ConfigError as e:
+            sys.exit(handle_error(e, command, pretty))
+
+    @main.command("set-affects-version")
+    @click.argument("key")
+    @click.argument("versions", nargs=-1, required=True)
+    @click.option("--replace", is_flag=True, default=False,
+                  help="Replace all existing affects versions instead of adding")
+    @click.pass_context
+    def issue_set_affects_version(ctx: click.Context, key: str, versions: tuple[str, ...], replace: bool) -> None:
+        """
+        Add affects versions to an issue (keeps existing).
+
+        The release(s) the problem was seen on, e.g. "Lustre 2.17.0".
+
+        KEY is the issue key (e.g., PROJ-123) or a JIRA URL.
+        VERSIONS are the version names to add.
+        Use --replace to replace all existing affects versions.
+        """
+        command = "set-affects-version"
+        pretty = ctx.obj.get("pretty", False)
+
+        try:
+            key = extract_issue_key(key)
+            client = get_client(ctx, issue_key=key)
+
+            if replace:
+                client.set_affects_versions(key, list(versions))
+            else:
+                client.add_affects_versions(key, list(versions))
+
+            data = {
+                "issue_key": key,
+                "affects_versions": list(versions),
+                "mode": "replace" if replace else "add",
+            }
+
+            envelope = success_response(data, command)
+            output_result(envelope, pretty)
+            sys.exit(ExitCode.SUCCESS)
+
+        except JiraToolError as e:
+            sys.exit(handle_error(e, command, pretty))
+        except ConfigError as e:
+            sys.exit(handle_error(e, command, pretty))
+
+    @main.command("remove-affects-version")
+    @click.argument("key")
+    @click.argument("versions", nargs=-1, required=True)
+    @click.pass_context
+    def issue_remove_affects_version(ctx: click.Context, key: str, versions: tuple[str, ...]) -> None:
+        """
+        Remove affects versions from an issue.
+
+        KEY is the issue key (e.g., PROJ-123) or a JIRA URL.
+        VERSIONS are the version names to remove.
+        """
+        command = "remove-affects-version"
+        pretty = ctx.obj.get("pretty", False)
+
+        try:
+            key = extract_issue_key(key)
+            client = get_client(ctx, issue_key=key)
+
+            client.remove_affects_versions(key, list(versions))
+
+            data = {
+                "issue_key": key,
+                "affects_versions_removed": list(versions),
             }
 
             envelope = success_response(data, command)
