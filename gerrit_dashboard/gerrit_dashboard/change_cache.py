@@ -36,10 +36,12 @@ DETAIL_OPTIONS = (
 # Bump when DETAIL_OPTIONS change: older entries lack what is now asked for.
 CACHE_VERSION = 1
 
-# Submittability and label ranges also depend on things outside the change
-# (project config, other changes landing), which do not move meta_rev_id:
-# an entry is fetched again after this long whatever its meta_rev_id says.
-MAX_AGE_SECONDS = 24 * 3600
+# What the list queries (no options) return alongside meta_rev_id, and a
+# cached change takes over from them: whether a change can be submitted
+# can in principle change without the change moving (a project rule).
+# Votes and submitting do move it, so an entry is never fetched again
+# just for being old.
+FROM_LIST = ("submit_records", "requirements", "submittable", "mergeable")
 
 
 class ChangeCache:
@@ -73,8 +75,7 @@ class ChangeCache:
             row = self._db.execute(
                 "SELECT meta_rev_id, version, fetched, data FROM changes WHERE number = ?",
                 (number,)).fetchone()
-            if (not row or row[0] != meta_rev_id or row[1] != CACHE_VERSION
-                    or now - row[2] > MAX_AGE_SECONDS):
+            if not row or row[0] != meta_rev_id or row[1] != CACHE_VERSION:
                 return None
             self._db.execute("UPDATE changes SET used = ? WHERE number = ?", (now, number))
             self._db.commit()

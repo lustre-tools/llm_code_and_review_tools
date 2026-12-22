@@ -24,7 +24,7 @@ from urllib.parse import quote
 import requests
 from gerrit_cli.client import GerritCommentsClient, GerritConfigError
 
-from .change_cache import DETAIL_OPTIONS, shared_cache
+from .change_cache import DETAIL_OPTIONS, FROM_LIST, shared_cache
 from .ci_parse import is_bot, is_review_bot
 from .config import Config
 from .store import Store
@@ -149,6 +149,8 @@ class GerritFetcher:
                 continue
             hit = self.cache.get(n, c.get("meta_rev_id"))
             if hit is not None:
+                # the list's own view of submittability is current; use it
+                hit.update({k: c[k] for k in FROM_LIST if k in c})
                 out[n] = hit
             else:
                 todo.append(n)

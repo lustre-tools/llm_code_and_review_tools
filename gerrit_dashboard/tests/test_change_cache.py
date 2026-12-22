@@ -2,7 +2,7 @@
 
 from types import SimpleNamespace
 
-from gerrit_dashboard.change_cache import MAX_AGE_SECONDS, ChangeCache
+from gerrit_dashboard.change_cache import ChangeCache
 from gerrit_dashboard.config import Config
 from gerrit_dashboard.fetcher import GerritFetcher
 from gerrit_dashboard.store import user_store
@@ -17,10 +17,10 @@ class TestCache:
         assert c.get(2, "a", now=1001) is None          # never seen
         assert c.get(1, None, now=1001) is None         # list without meta_rev_id
 
-    def test_old_entries_are_fetched_again(self, tmp_path):
+    def test_an_unmoved_change_is_never_fetched_again(self, tmp_path):
         c = ChangeCache(tmp_path)
         c.put({"_number": 1, "meta_rev_id": "a"}, now=1000)
-        assert c.get(1, "a", now=1000 + MAX_AGE_SECONDS + 1) is None
+        assert c.get(1, "a", now=1000 + 30 * 86400) is not None   # a month on: same version
 
     def test_prune_drops_what_nobody_asked_for(self, tmp_path):
         c = ChangeCache(tmp_path)
@@ -55,6 +55,14 @@ class TestDetails:
         again = f.details(listed)
         assert [c.split("?")[0] for c in calls] == ["/changes/2"]
         assert again[1] == first[1]
+
+    def test_submittability_comes_from_the_list(self, tmp_path):
+        f, calls = self._fetcher(tmp_path)
+        first = f.details([{"_number": 1, "meta_rev_id": None}])
+        calls.clear()
+        again = f.details([{"_number": 1, "meta_rev_id": first[1]["meta_rev_id"],
+                            "submit_records": [{"status": "OK"}]}])
+        assert calls == [] and again[1]["submit_records"] == [{"status": "OK"}]
 
 
 class TestShared:
