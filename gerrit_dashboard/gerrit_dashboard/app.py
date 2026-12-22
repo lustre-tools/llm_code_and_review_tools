@@ -148,6 +148,7 @@ class UserCtx:
         self.fetcher = GerritFetcher(cfg, self.store, target=username)
         self.state = AppState()
         self.timeline = TimelineState()
+        self.after_refresh = None   # set by the app: the Timeline sync
         self.state.snapshot = self.store.load_snapshot(
             projects=cfg.projects, show_private=cfg.show_private)
         saved = self.store.load_settings().get("refresh_seconds")
@@ -156,7 +157,8 @@ class UserCtx:
 
     def start(self) -> None:
         threading.Thread(
-            target=_refresher_loop, args=(self.fetcher, self.store, self.cfg, self.state),
+            target=_refresher_loop,
+            args=(self.fetcher, self.store, self.cfg, self.state, self.after_refresh),
             name=f"gd-refresher-{self.username}", daemon=True,
         ).start()
 
@@ -216,7 +218,8 @@ def _refresh_locked(fetcher: GerritFetcher, store, config: Config, state: AppSta
             state.progress = None
 
 
-def _refresher_loop(fetcher: GerritFetcher, store, config: Config, state: AppState) -> None:
+def _refresher_loop(fetcher: GerritFetcher, store, config: Config, state: AppState,
+                    after=None) -> None:
     first = True
     while not state.stop.is_set():
         manual = state.take_wakeup()
@@ -234,6 +237,13 @@ def _refresher_loop(fetcher: GerritFetcher, store, config: Config, state: AppSta
                 refresh_once(fetcher, store, config, state)
             except Exception:  # noqa: BLE001
                 pass  # already logged; stale snapshot keeps serving
+            # One refresh: the board, then the Timeline -- which then mostly
+            # reuses what the board just fetched (the shared caches).
+            if after is not None:
+                try:
+                    after()
+                except Exception:  # noqa: BLE001
+                    log.exception("timeline after refresh failed")
         first = False
         state.wakeup.wait(timeout=state.interval if state.interval > 0 else None)
 
@@ -410,6 +420,7 @@ def create_app(config: Config | None = None, start_refresher: bool = True) -> Fl
         # Construct outside the lock (disk I/O, legacy migration) —
         # double-checked insert; the loser discards its context.
         fresh = UserCtx(cfg, user)
+        fresh.after_refresh = lambda c=fresh: _timeline_if_due(c)
         evicted: list[UserCtx] = []
         with registry_lock:
             ctx = users.get(user)
@@ -535,7 +546,7 @@ def create_app(config: Config | None = None, start_refresher: bool = True) -> Fl
         state = ctx.state
         queued_for = state.cooldown_remaining(cfg.min_refresh_seconds)
         with state.lock:
-            return jsonify({
+            out = {
                 "refreshing": state.refreshing,
                 "pending": state.pending,
                 "queued_for": round(queued_for, 1),
@@ -546,7 +557,10 @@ def create_app(config: Config | None = None, start_refresher: bool = True) -> Fl
                 "snapshot_id": (state.snapshot or {}).get("snapshot_id"),
                 "generated_at": (state.snapshot or {}).get("generated_at"),
                 "fetched_at": (state.snapshot or {}).get("fetched_at"),
-            })
+            }
+        # The one refresh covers the Timeline too: its part of the status.
+        out["timeline"] = _timeline_status(ctx)
+        return jsonify(out)
 
     @app.route("/<user>/api/refresh", methods=["POST"])
     def api_refresh(user: str):
@@ -556,8 +570,17 @@ def create_app(config: Config | None = None, start_refresher: bool = True) -> Fl
         ctx, resp = resolve_or_404(user)
         if resp:
             return resp
+        payload = request.get_json(silent=True)
+        if isinstance(payload, dict) and payload.get("open"):
+            # Opening the page: the board only when its data is older than
+            # refresh_on_open_seconds, the Timeline when due -- switching
+            # back and forth costs Gerrit nothing.
+            fetched = (ctx.state.snapshot or {}).get("fetched_at") or 0
+            if cfg.refresh_on_open_seconds and time.time() - fetched < cfg.refresh_on_open_seconds:
+                return jsonify({"ok": True, "board": False, "timeline": _start_timeline(ctx)}), 202
+        # The board, then (in the same thread) the Timeline.
         ctx.state.request_refresh()
-        return jsonify({"ok": True}), 202
+        return jsonify({"ok": True, "board": True}), 202
 
     @app.route("/<user>/api/interval", methods=["POST"])
     def api_interval(user: str):
@@ -714,6 +737,29 @@ def create_app(config: Config | None = None, start_refresher: bool = True) -> Fl
                 tl.progress = None
                 tl.finished_at = time.time()
 
+    def _claim_timeline(ctx: UserCtx) -> bool:
+        """Whether a Timeline sync may start now (none running, the last
+        one not within the floor); if so it is marked running."""
+        tl = ctx.timeline
+        with tl.lock:
+            if tl.running or time.time() - tl.finished_at < cfg.timeline_min_sync_seconds:
+                return False
+            tl.running = True
+            tl.error = None
+            return True
+
+    def _timeline_if_due(ctx: UserCtx) -> None:
+        """After a board refresh, in the refresher's thread."""
+        if _claim_timeline(ctx):
+            _run_timeline_sync(ctx)
+
+    def _start_timeline(ctx: UserCtx) -> bool:
+        if not _claim_timeline(ctx):
+            return False
+        threading.Thread(target=_run_timeline_sync, args=(ctx,),
+                         name=f"gd-timeline-{ctx.username}", daemon=True).start()
+        return True
+
     @app.route("/<user>/api/timeline/sync", methods=["POST"])
     def timeline_sync(user: str):
         blocked = _reject_write()
@@ -722,22 +768,10 @@ def create_app(config: Config | None = None, start_refresher: bool = True) -> Fl
         ctx, resp = resolve_or_404(user)
         if resp:
             return resp
-        tl = ctx.timeline
-        with tl.lock:
-            fresh = time.time() - tl.finished_at < cfg.timeline_min_sync_seconds
-            if tl.running or fresh:
-                return jsonify({"started": False, "running": tl.running}), 200
-            tl.running = True
-            tl.error = None
-        threading.Thread(target=_run_timeline_sync, args=(ctx,),
-                         name=f"gd-timeline-{ctx.username}", daemon=True).start()
-        return jsonify({"started": True}), 202
+        started = _start_timeline(ctx)
+        return jsonify({"started": started, "running": ctx.timeline.running}), 202 if started else 200
 
-    @app.route("/<user>/api/timeline/status")
-    def timeline_status(user: str):
-        ctx, resp = resolve_or_404(user)
-        if resp:
-            return resp
+    def _timeline_status(ctx: UserCtx) -> dict:
         tl = ctx.timeline
         with tl.lock:
             out = {"running": tl.running, "progress": tl.progress, "error": tl.error,
@@ -750,7 +784,14 @@ def create_app(config: Config | None = None, start_refresher: bool = True) -> Fl
                                   days=1, owner_only_tags=tuple(cfg.owner_only_tags),
                                   gerrit_url=cfg.gerrit_base_url)
                 out["unread"] = feed["unread_count"]
-        return jsonify(out)
+        return out
+
+    @app.route("/<user>/api/timeline/status")
+    def timeline_status(user: str):
+        ctx, resp = resolve_or_404(user)
+        if resp:
+            return resp
+        return jsonify(_timeline_status(ctx))
 
     @app.route("/<user>/api/timeline/read", methods=["POST"])
     def timeline_read(user: str):

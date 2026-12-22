@@ -594,6 +594,29 @@ def client(tmp_path, monkeypatch):
     return app.test_client()
 
 
+class TestRefresher:
+    def test_board_then_timeline(self):
+        """The refresher runs the Timeline after each board refresh."""
+        from gerrit_dashboard.app import AppState, _refresher_loop
+        order = []
+        state = AppState()
+        state.snapshot = {}
+        app_mod_refresh = app_mod.refresh_once
+
+        def fake_refresh(*a, **k):
+            order.append("board")
+            state.stop.set()            # one round only ...
+            state.wakeup.set()          # ... and no waiting for the next
+
+        try:
+            app_mod.refresh_once = fake_refresh
+            state.request_refresh()
+            _refresher_loop(None, None, Config(), state, after=lambda: order.append("timeline"))
+        finally:
+            app_mod.refresh_once = app_mod_refresh
+        assert order == ["board", "timeline"]
+
+
 class TestRoutes:
     def test_fragment_renders_and_escapes(self, client):
         r = client.get("/me/timeline?tz=Europe/Berlin")
@@ -638,6 +661,29 @@ class TestRoutes:
         c2 = dict(c, _number=1001, project="private/secret", is_private=True)
         cache.put(c2)
         assert "not available here" in client.get("/me/timeline/change?change=1001").get_data(as_text=True)
+
+    def test_one_refresh_on_open(self, client, monkeypatch):
+        """Opening the page: the board only when its data is old, the
+        Timeline when due; the status covers both."""
+        calls = []
+        monkeypatch.setattr(app_mod, "sync_board",
+                            lambda *a, **k: calls.append(1) or {"errors": [], "complete": True})
+        users = client.application.config["gd"]["users"]
+        client.get("/me/api/status")                        # creates the board's context
+        ctx = users["me"]
+        ctx.state.snapshot = {"fetched_at": time.time() - 60}   # refreshed a minute ago
+        r = client.post("/me/api/refresh", json={"open": True}).get_json()
+        assert r["board"] is False and r["timeline"] is True
+        for _ in range(50):
+            if not client.get("/me/api/status").get_json()["timeline"]["running"]:
+                break
+            time.sleep(0.02)
+        assert calls == [1]
+        again = client.post("/me/api/refresh", json={"open": True}).get_json()
+        assert again["timeline"] is False                   # within the Timeline's floor
+        ctx.state.snapshot = {"fetched_at": time.time() - 3600}
+        assert client.post("/me/api/refresh", json={"open": True}).get_json()["board"] is True
+        assert "timeline" in client.get("/me/api/status").get_json()
 
     def test_read_validates(self, client):
         assert client.post("/me/api/timeline/read", json={"change": 1000, "upto": "now"}).status_code == 400

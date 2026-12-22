@@ -235,3 +235,6 @@
 .tl-change .tl-items { border-top: 0; }
 .tl-hday { position: sticky; top: 0; z-index: 2; padding: var(--tlc-space-1) var(--tlc-space-3); font-weight: 700;
   font-size: var(--tlc-text-sm); color: var(--tlc-text-2); background: var(--tlc-surface-2); border-bottom: 1px solid var(--tlc-border); }
+
+/* the header's offer to show new data without reloading under a reader */
+.gd-reload { margin-right: var(--tlc-space-2); }

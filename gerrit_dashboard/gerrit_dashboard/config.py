@@ -126,6 +126,9 @@ class Config:
     # Floor between two syncs of the same board, however often the page
     # is opened.
     timeline_min_sync_seconds: int = 60
+    # Opening a board refreshes it (and its Timeline) when its data is
+    # older than this; 0 = only the Refresh button refreshes the board.
+    refresh_on_open_seconds: int = 300
     # Message tags of tools that post to the owner only (Gerrit keeps the
     # notify level a poster chose nowhere, so it is configured here):
     # replies with these tags are left out for reviewers and CCs.
@@ -182,6 +185,8 @@ class Config:
             os.environ.get("GD_TIMELINE_CATCHUP_DAYS", cfg.timeline_catchup_days))
         cfg.timeline_max_fetch = int(
             os.environ.get("GD_TIMELINE_MAX_FETCH", cfg.timeline_max_fetch))
+        cfg.refresh_on_open_seconds = int(
+            os.environ.get("GD_REFRESH_ON_OPEN_SECONDS", cfg.refresh_on_open_seconds))
         cfg.timeline_min_sync_seconds = int(
             os.environ.get("GD_TIMELINE_MIN_SYNC_SECONDS", cfg.timeline_min_sync_seconds))
         if os.environ.get("GD_OWNER_ONLY_TAGS"):

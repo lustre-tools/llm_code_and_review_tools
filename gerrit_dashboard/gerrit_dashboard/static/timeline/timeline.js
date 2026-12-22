@@ -98,30 +98,25 @@
       .finally(function () { loading = false; });
   }
 
-  // ---- sync ---------------------------------------------------------------------
-  function poll() {
-    fetch(base + "api/timeline/status").then(function (r) { return r.json(); }).then(function (s) {
-      if (s.running) {
-        syncing = true;
-        var p = s.progress;
-        note(p && p.total ? "Checking Gerrit: " + p.phase + " " + p.done + "/" + p.total
-                          : "Checking Gerrit for news…");
-        setTimeout(poll, 900);
-        return;
-      }
-      var was = syncing;
-      syncing = false;
-      note(s.error ? "Last check failed: " + s.error : "", !!s.error);
-      if (s.unread != null) setBadge(s.unread);
-      if (active() && (was || !loaded)) load();
-    }).catch(function () { setTimeout(poll, 5000); });
-  }
-  post("api/timeline/sync").then(function () { setTimeout(poll, 300); })
-    .catch(function () { poll(); });
+  // ---- the page's one refresh (board, then Timeline) -----------------------------
+  // The page polls api/status and passes each answer on as a "gd-status"
+  // event; its header shows the progress.  Here: load the content once the
+  // Timeline part is done, and keep the tab's count current.
+  var synced = false;
+  window.addEventListener("gd-status", function (ev) {
+    var tl = (ev.detail || {}).timeline || {};
+    if (tl.running) { syncing = true; return; }
+    var was = syncing;
+    syncing = false;
+    synced = true;
+    note(tl.error ? "Last check of Gerrit failed: " + tl.error : "", !!tl.error);
+    if (tl.unread != null && !loaded) setBadge(tl.unread);
+    if (active() && (was || !loaded)) load();
+  });
 
   if (pane) {
     new MutationObserver(function () {
-      if (active() && !loaded && !syncing) load();
+      if (active() && !loaded && synced && !syncing) load();
       if (active()) stickyTop();
     }).observe(pane, { attributes: true, attributeFilter: ["class"] });
   }
