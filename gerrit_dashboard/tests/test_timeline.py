@@ -20,6 +20,7 @@ from gerrit_dashboard.timeline import (
     parse_head,
     role_at,
     sync_board,
+    ts_of,
 )
 
 ME = 100
@@ -134,8 +135,9 @@ class TestExtract:
         evs = extract_events(change(owner=MYSELF, messages=[rm, cr]))
         assert "GERRIT_ACCOUNT" not in evs[0]["data"]["text"]
         assert evs[0]["data"]["removed"]["of"]["name"] == "Me Myself"
-        from gerrit_dashboard.timeline import _item
         from zoneinfo import ZoneInfo
+
+        from gerrit_dashboard.timeline import _item
         info = change_info(change(owner=MYSELF))
         lock = _item(evs[0], assess(evs[0], info, ME, set(), []), False, ZoneInfo("UTC"), ME)
         assert lock["label"] == "released your lock" and lock["show"] == "quiet"
@@ -558,8 +560,9 @@ class TestSync:
         h.update_board("me", account_id=ME, last_sync=t0 - 600)
         h.set_meta("extract_version:me", str(EXTRACT_VERSION - 1))
         f = FakeFetcher([], {})
+        h.set_meta("history_start", ts_of(t0 - 6 * 86400))
         sync_board(f, h, Config(), "me", [], now=t0)
-        assert "-age:2d" in f.queries[0]             # the gap (10 min, rounded up a day), listed again
+        assert "-age:7d" in f.queries[0]             # the history's whole span, listed again
         sync_board(f, h, Config(), "me", [], now=t0 + 60)
         assert "-age:6m" in f.queries[1]
 
