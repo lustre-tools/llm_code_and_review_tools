@@ -976,24 +976,43 @@
     const progFill = document.getElementById('gd-prog-fill');
     const progLabel = document.getElementById('gd-prog-label');
     let busy = false;
+    // Once someone reads or clicks, new data does not reload the page
+    // under them: a button offers it instead.
+    let touched = false;
+    ['click', 'keydown'].forEach(t => document.addEventListener(t, () => { touched = true; }, {passive: true}));
+    window.addEventListener('scroll', () => { if (window.scrollY > 150) touched = true; }, {passive: true});
+    let reloadBtn = null;
+    function offerReload() {
+      if (reloadBtn) return;
+      reloadBtn = document.createElement('button');
+      reloadBtn.type = 'button';
+      reloadBtn.className = 'tlc-btn tlc-btn--sm gd-reload';
+      reloadBtn.textContent = 'updated · show';
+      reloadBtn.title = 'New data for the other tabs: reload the page';
+      reloadBtn.addEventListener('click', () => location.reload());
+      progEl.parentNode.insertBefore(reloadBtn, progEl);
+    }
     async function poll() {
       try {
         const r = await fetch(BASE + 'api/status');
         const s = await r.json();
-        // "queued" = requested but held back by the refresh rate cap;
-        // show it like a refresh in flight so the button never looks dead.
-        busy = !!s.refreshing || !!s.pending;
+        // One refresh: the board, then the Timeline.  "queued" = requested
+        // but held back by the rate cap; shown like a refresh in flight so
+        // the button never looks dead.
+        const tl = s.timeline || {};
+        busy = !!s.refreshing || !!s.pending || !!tl.running;
         statusEl.classList.toggle('hidden', busy);
         progEl.classList.toggle('hidden', !busy);
+        window.dispatchEvent(new CustomEvent('gd-status', {detail: s}));
         if (busy) {
-          const p = s.refreshing ? s.progress : null;
+          const p = s.refreshing ? s.progress : (tl.running ? tl.progress : null);
           if (p && p.total) {
             progFill.classList.remove('indet');
             progFill.style.width = Math.min(100, Math.round(100 * p.done / p.total)) + '%';
-            progLabel.textContent = p.phase + ' ' + p.done + '/' + p.total;
+            progLabel.textContent = (s.refreshing ? '' : 'timeline: ') + p.phase + ' ' + p.done + '/' + p.total;
           } else {
             progFill.classList.add('indet');
-            progLabel.textContent = s.refreshing ? 'starting…'
+            progLabel.textContent = s.refreshing || tl.running ? (tl.running ? 'timeline…' : 'starting…')
               : (s.queued_for > 1 ? 'queued ' + Math.ceil(s.queued_for) + 's' : 'queued…');
           }
         } else if (s.generated_at) {
@@ -1008,14 +1027,20 @@
           }
         }
         if (document.activeElement !== intervalEl) intervalEl.value = String(s.interval);
-        if (s.snapshot_id && s.snapshot_id !== SNAP_ID && !s.refreshing) location.reload();
+        if (s.snapshot_id && s.snapshot_id !== SNAP_ID && !busy) {
+          if (!touched) location.reload(); else offerReload();
+        }
       } catch (e) { /* server briefly away; retry next tick */ }
       // fast ticks while a refresh runs so the bar actually moves
       schedulePoll(busy ? 900 : 15000);
     }
     let pollTimer = null;
     function schedulePoll(ms) { clearTimeout(pollTimer); pollTimer = setTimeout(poll, ms); }
-    poll();
+    // Opening the page refreshes it: the board when its data is older than
+    // a few minutes (the server decides), and the Timeline.
+    fetch(BASE + 'api/refresh', {method: 'POST', headers: {'Content-Type': 'application/json'},
+                                 body: JSON.stringify({open: true})})
+      .catch(() => {}).finally(() => schedulePoll(300));
 
     intervalEl.addEventListener('change', async () => {
       await fetch(BASE + 'api/interval', {method: 'POST',

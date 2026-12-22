@@ -39,9 +39,14 @@ owner's board. **There is no authentication** — anyone who can reach the
 page can view any board and edit its watchlist. Put basic-auth in front of
 it if that matters for your deployment.
 
-Auto-refresh is off by default (zero Gerrit traffic until you press
-Refresh). Refreshes of a board are serialised and rate-capped, so holding
-the button down cannot amplify into Gerrit load.
+A refresh covers the board and then its Timeline, with one progress bar.
+It runs when you press Refresh, and when you open the page if the board's
+data is older than five minutes (`GD_REFRESH_ON_OPEN_SECONDS`; the
+Timeline part then runs at most once a minute). It fetches in full only
+the changes that moved, so a refresh with nothing new is a handful of
+list queries. There is no timed auto-refresh by default. Refreshes of a
+board are serialised and rate-capped, so holding the button down cannot
+amplify into Gerrit load.
 
 Other commands:
 
@@ -141,6 +146,7 @@ what has to happen first.
 | `GD_DATA_DIR` | `<pkg>/data` | snapshots, caches, watchlists |
 | `GD_DEFAULT_USER` | `GERRIT_USER` | board the bare `/` redirects to |
 | `GD_REFRESH_SECONDS` | 0 | auto-refresh interval; 0 = manual only |
+| `GD_REFRESH_ON_OPEN_SECONDS` | 300 | opening a board refreshes it (and its Timeline) when its data is older than this; 0 = only the Refresh button |
 | `GD_MIN_REFRESH_SECONDS` | 30 | floor between two refreshes of one board |
 | `GD_MAX_WATCHLIST` / `GD_MAX_HIDDEN` | 200 / 2000 | per-board list caps |
 | `GD_MAX_USERS` | 20 | live boards kept in memory (LRU) |
