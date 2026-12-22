@@ -46,7 +46,7 @@ log = logging.getLogger(__name__)
 
 # Bump when extract_events changes what it stores: a sync re-ingests every
 # change it sees whose stored events were derived by an older version.
-EXTRACT_VERSION = 6
+EXTRACT_VERSION = 7
 
 # -- extraction ---------------------------------------------------------------
 
@@ -1365,6 +1365,18 @@ def sync_board(fetcher, history, config, user: str, watch: list[int],
     query = f"({scope}) -age:{age}{fetcher._scope_clause()}"
     listed = fetcher.query_all(query, options=[])
 
+    if not current:
+        # Changes the board no longer follows (you were removed from them)
+        # are not in that list, but their events are in the history: list
+        # them by number too, so every stored event is derived again.
+        seen = {c.get("_number") for c in listed}
+        old = [n for n, st in history.change_states(history.board_change_numbers(user)).items()
+               if st.get("v") != EXTRACT_VERSION and n not in seen]
+        for i in range(0, len(old), 50):
+            chunk = old[i:i + 50]
+            listed += fetcher.query_all(
+                "(" + " OR ".join(f"change:{n}" for n in chunk) + f"){fetcher._scope_clause()}",
+                options=[])
     allowed = set(config.projects)
     listed = [c for c in listed if c.get("_number") is not None
               and (not allowed or c.get("project") in allowed)

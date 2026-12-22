@@ -524,6 +524,23 @@ class TestSync:
         assert "OR is:starred" in f.queries[-1]
         assert h.get_meta("starred:me") == "77"
 
+    def test_unfollowed_changes_are_derived_again(self, tmp_path):
+        """After an extractor change, a change the board no longer follows
+        (no longer in its list) is listed by number and derived again."""
+        h = History(tmp_path)
+        c = change(9, meta="q", reviewers=REV)
+        info = change_info(c)
+        info["v"] = EXTRACT_VERSION - 1
+        h.ingest(9, "q", None, 0, info, [])
+        h.add_board_changes("me", [9])
+        h.update_board("me", account_id=ME, last_sync=time.time() - 600)
+        f = FakeFetcher([], {9: c})
+        f.query_all = lambda q, options=None: (f.queries.append(q) or
+                                               ([{"_number": 9, "meta_rev_id": "q", "project": "fs/lustre-release"}]
+                                                if q.startswith("(change:9)") else []))
+        r = sync_board(f, h, Config(), "me", [], now=time.time())
+        assert any(q.startswith("(change:9)") for q in f.queries) and r["fetched"] == 1
+
     def test_away_long_starts_afresh(self, tmp_path):
         h = History(tmp_path)
         t0 = 1_797_865_520.0
