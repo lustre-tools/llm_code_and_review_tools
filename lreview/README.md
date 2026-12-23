@@ -1052,6 +1052,7 @@ Findings (2)
 lreview-results/
 ├── gerrit-review-64086_ps40.json     # the review (only when findings)
 ├── review-metadata-64086_ps40.json   # severity score + issue count
+├── gerrit-post-64086_ps40.json       # the Gerrit post `post` would send
 ├── kreview-64086_ps40-20260828-153012.1234.log   # per-run claude event log
 ├── kreview-64086_ps40-20260828-153012.1234.telemetry.json  # its time/cost breakdown
 ├── markdown/
@@ -1075,6 +1076,24 @@ describe the same run, the last one to finish, and that is what
 `post`, `render` and `chat` use. Concurrent runs over the same
 changes never overwrite each other's results; the directory of the
 run that finished first still holds what it found.
+
+A Gerrit or local review that ends `findings` or `clean` also gets
+`gerrit-post-<slug>[-<mode>].json`, named in the summary entry's
+`post` field: `{"message": "...", "comments": {"<path>": [<comment>,
+...]}}`, the message and comments that `lreview post` gives
+gerrit-cli's `post_review` (no vote, pinned to the reviewed SHA),
+with the landing note, the memory iteration and any VM verdicts
+applied. A clean review has `comments` `{}` and lreview's no-issues
+message; one with no patchset (a local review) names the short SHA
+instead. It is not the REST payload: `post_review` adds the prefix
+and the tag, sends the message as a resolved patchset-level comment,
+marks a comment with no `unresolved` unresolved, and moves a comment
+on a file the revision does not list to the patchset level with
+`path:line: ` in front. A program that posts the review itself must
+do the same. An entry with another status, and a GitHub review, has
+no `post`; find the file only through `post`, as an older one can
+stay on disk. `lreview validate` writes the file again with its
+verdicts.
 
 Every completed review also gets a **human-readable Markdown
 report** under `markdown/<change>_<subject>_ps<N>.md` — change link,
