@@ -5,6 +5,14 @@ from pathlib import Path
 
 
 def _version() -> str:
+    # In a checkout, the commits since the release count as patch steps.
+    try:
+        from llm_tool_common.version import checkout_version
+        found = checkout_version("gerrit-dashboard", __file__)
+        if found:
+            return found
+    except Exception:  # noqa: BLE001 - optional, never fail an import
+        pass
     # pyproject.toml is the single source of the release number, so a
     # checkout or editable install reads it directly: installed metadata
     # would keep the version from the last `pip install`.
