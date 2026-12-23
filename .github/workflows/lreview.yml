@@ -2,9 +2,30 @@ name: lreview
 on:
   pull_request:
 jobs:
-  review:
+  # The review needs a CLAUDE_CODE_OAUTH_TOKEN secret (claude setup-token).
+  # Without one it is skipped instead of failing every PR; adding the
+  # secret switches it on. A job's `if` cannot read secrets, hence this job.
+  token:
     # Fork PRs do not receive repository secrets with pull_request.
     if: github.event.pull_request.head.repo.fork == false
+    runs-on: ubuntu-latest
+    permissions: {}
+    outputs:
+      present: ${{ steps.check.outputs.present }}
+    steps:
+      - id: check
+        env:
+          TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+        run: |
+          if [ -n "$TOKEN" ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::No CLAUDE_CODE_OAUTH_TOKEN secret: the AI review is skipped."
+          fi
+
+  review:
+    needs: token
+    if: needs.token.outputs.present == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
