@@ -49,6 +49,13 @@ patchmap set --patch 71234 --state "PS2: review +1, waiting on CI"
 patchmap set --patch 71234 --state "landed"   # or "abandoned", or "merged"
 ```
 
+`set` finds the row by the patch number, else the worktree, else the
+branch, and refuses, changing nothing, when that key matches more than
+one row: many patches share a checkout like `~/src/lustre-claude` and
+branch names like `master`.  It prints the rows it matched; repeat the
+command with the row's patch number.  So once a patch has a number, use
+`--patch`, and keep `--dir` for a worktree of its own.
+
 - **When to set it.**  When you start a patch, when you push a patch
   set, when it lands or is abandoned, when its worktree is removed, and
   each time you post a status summary.  A row that says "PS1 in CI"
