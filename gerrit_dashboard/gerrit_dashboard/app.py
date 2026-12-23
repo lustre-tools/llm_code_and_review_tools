@@ -571,11 +571,23 @@ def create_app(config: Config | None = None, start_refresher: bool = True) -> Fl
         if resp:
             return resp
         payload = request.get_json(silent=True)
+        state = ctx.state
+        with state.lock:
+            busy = state.refreshing or state.pending
+        if busy:
+            # One is running or queued, and it brings the board and then its
+            # Timeline: asking again would only queue a second one behind
+            # the rate cap ("queued 30s") for nothing.
+            return jsonify({"ok": True, "board": False, "already": True}), 202
         if isinstance(payload, dict) and payload.get("open"):
+            if state.snapshot is None and not state.last_refresh_at:
+                # A board without data refreshes itself as soon as it is
+                # created (the refresher's first round): nothing to ask for.
+                return jsonify({"ok": True, "board": False, "already": True}), 202
             # Opening the page: the board only when its data is older than
             # refresh_on_open_seconds, the Timeline when due -- switching
             # back and forth costs Gerrit nothing.
-            fetched = (ctx.state.snapshot or {}).get("fetched_at") or 0
+            fetched = (state.snapshot or {}).get("fetched_at") or 0
             if cfg.refresh_on_open_seconds and time.time() - fetched < cfg.refresh_on_open_seconds:
                 return jsonify({"ok": True, "board": False, "timeline": _start_timeline(ctx)}), 202
         # The board, then (in the same thread) the Timeline.

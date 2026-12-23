@@ -705,6 +705,24 @@ class TestRoutes:
         assert client.post("/me/api/refresh", json={"open": True}).get_json()["board"] is True
         assert "timeline" in client.get("/me/api/status").get_json()
 
+    def test_no_second_refresh_behind_the_first(self, client):
+        """Opening the page while a refresh runs or is queued, or before a
+        new board's own first refresh, must not queue another."""
+        users = client.application.config["gd"]["users"]
+        client.get("/me/api/status")
+        st = users["me"].state
+        st.snapshot, st.last_refresh_at = None, 0          # just created: its first refresh comes
+        assert client.post("/me/api/refresh", json={"open": True}).get_json()["board"] is False
+        assert not st.pending
+        st.refreshing = True                                # a refresh runs
+        r = client.post("/me/api/refresh", json={"open": True}).get_json()
+        assert r["already"] is True and not st.pending
+        assert client.post("/me/api/refresh").get_json()["already"] is True   # the button too
+        st.refreshing = False
+        st.last_refresh_at = time.time() - 600              # the first one failed: ask again
+        assert client.post("/me/api/refresh", json={"open": True}).get_json()["board"] is True
+        assert st.pending
+
     def test_read_validates(self, client):
         assert client.post("/me/api/timeline/read", json={"change": 1000, "upto": "now"}).status_code == 400
         assert client.post("/me/api/timeline/read", json={"upto": "2026-12-21 00:00:00"}).status_code == 400
