@@ -394,22 +394,27 @@ one wheel containing all tools. The wheel version is independent of each
 tool's version. Keep command entry points, dependencies and package data
 in each tool's `pyproject.toml` so both installation methods pick them up.
 
-When writing commits or squash titles, describe the user-visible change
-in the subject. CI copies it into each affected package's changelog.
+Commit subjects name the tool and say what changed for its users, as
+always: `lreview backport: ask GERRIT_URL for the upstream change too`.
+**No Conventional Commits prefixes** (`feat:`, `fix(jira):`, `feat!:`):
+not in commit subjects, not in PR titles. Commits carry no version
+marker either. CI copies each subject into the changelog of the tools
+whose files it touches (the paths decide, not the subject). The PR body
+says in plain words whether it is a fix or a new feature.
 
-* `fix(jira): handle empty search results` raises the patch version.
-* `feat(gerrit): filter changes by reviewer` raises the minor version.
-* `feat(lreview)!: remove a deprecated flag` raises the major version.
-  Add a `BREAKING CHANGE:` footer explaining how to migrate.
-
-Paths determine the affected tools. Split unrelated changes into separate
-commits so a breaking change in one tool does not raise another's major
-version. Unmarked changes default to patch. Keep the markers when squashing.
+Versions move on their own. In a checkout every commit to a tool is a
+patch step: `--version` shows `0.7.5_g<sha>`, the 5th commit to that
+tool's directory since its release 0.7.0 (telemetry: `0.7.5`, counting
+`origin/main` only). A release takes every changed tool one minor step
+(0.7.5 -> 0.8.0). A major step is only ever the maintainer's call, one
+`<package>: major` line in the request tag's message.
 
 The first release moves all tools from shared `0.6.x` builds to `0.7.0`
 and writes their initial changelogs. Per-tool increments start with
 the second release.
-Use `make release-preview VERSION=1.0.0` for a read-only preview of HEAD.
+A maintainer releases with `make release [STEPS="lreview:major"]`
+(preview, confirm, push the tag); `make release-preview VERSION=X.Y.Z`
+is a read-only preview of HEAD.
 See [RELEASING.md](RELEASING.md).
 
 The installed-tool check in `install.sh` does not see a change of

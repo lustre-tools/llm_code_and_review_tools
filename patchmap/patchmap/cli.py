@@ -813,6 +813,13 @@ def _version():
     from importlib import metadata
     from pathlib import Path
 
+    try:
+        from llm_tool_common.version import checkout_version
+        found = checkout_version("patchmap", __file__)
+        if found:
+            return found
+    except Exception:  # noqa: BLE001 - optional on these hosts
+        pass
     project = Path(__file__).resolve().parents[1] / "pyproject.toml"
     if project.is_file() and project.parent.name == "patchmap":
         return tomllib.loads(project.read_text())["project"]["version"]
@@ -826,11 +833,23 @@ def _version():
         return bundled_version("patchmap", "dev")
 
 
+class _VersionAction(argparse.Action):
+    """argparse's version action, asking git only when the option is given."""
+
+    def __init__(self, option_strings, dest, **_):
+        super().__init__(option_strings, argparse.SUPPRESS, nargs=0, default=argparse.SUPPRESS,
+                         help="show program's version number and exit")
+
+    def __call__(self, parser, *_):
+        print(f"{parser.prog} {_version()}")
+        parser.exit()
+
+
 def build_parser():
     p = argparse.ArgumentParser(
         prog="patchmap", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
-    p.add_argument("--version", action="version", version=f"%(prog)s {_version()}")
+    p.add_argument("--version", action=_VersionAction)
     p.add_argument("--on", metavar="HOST", help="run the command on HOST (a [remotes] name, or an ssh destination)")
     sub = p.add_subparsers(dest="cmd", required=True)
     s = sub.add_parser("set", help="add or update a row (found by patch, dir or branch)")

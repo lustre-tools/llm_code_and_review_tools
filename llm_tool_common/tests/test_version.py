@@ -79,6 +79,45 @@ class TestRepoVersion:
         assert version.repo_version("jira") == version.published_version("jira") == "0.7.1"
         assert version.repo_version("gc") == version.published_version("gerrit") == "0.7.0"
 
+    def test_after_a_release_each_commit_to_a_tool_is_a_patch_step(self, repo):
+        for directory in ("llm_tool_common", "jira_tool", "gerrit_cli"):
+            write_version(repo, "0.7.0", directory)
+        (repo / "llm_tool_common/CHANGELOG.md").write_text("## 0.7.0 - 2026-12-16\n")
+        commit(repo, "release")
+        commit(repo, "jira_tool/a.py")
+        commit(repo, "jira_tool/b.py")
+        publish(repo)
+        sha = commit(repo, "jira_tool/private.py")
+        # Other tools' commits, and the generated changelog, do not count.
+        commit(repo, "gerrit_cli/CHANGELOG.md")
+        sha = git(repo, "rev-parse", "--short=7", "HEAD")
+        assert version.repo_version("jira") == f"0.7.3_g{sha}"
+        assert version.published_version("jira") == "0.7.2"
+        assert version.repo_version("gc") == "0.7.0"
+        assert version.published_version("gerrit") == "0.7.0"
+
+        # The next release starts over at its own number.
+        write_version(repo, "0.8.0", "jira_tool")
+        commit(repo, "release-2")
+        assert version.repo_version("jira") == "0.8.0"
+        sha = commit(repo, "jira_tool/c.py")
+        assert version.repo_version("jira") == f"0.8.1_g{sha}"
+
+    def test_a_directory_with_dashes(self, repo):
+        (repo / "llm_tool_common/CHANGELOG.md").touch()
+        write_version(repo, "0.7.0", "lustre-drgn-tools")
+        commit(repo, "release")
+        sha = commit(repo, "lustre-drgn-tools/x.py")
+        assert version.repo_version("lustre-drgn-tools") == f"0.7.1_g{sha}"
+
+    def test_checkout_version_only_for_a_file_in_the_checkout(self, repo, tmp_path):
+        (repo / "llm_tool_common/CHANGELOG.md").touch()
+        write_version(repo, "0.7.0", "patchmap")
+        commit(repo, "release")
+        sha = commit(repo, "patchmap/cli.py")
+        assert version.checkout_version("patchmap", repo / "patchmap/cli.py") == f"0.7.1_g{sha}"
+        assert version.checkout_version("patchmap", tmp_path / "elsewhere.py") is None
+
     def test_wheel_uses_its_own_metadata(self, tmp_path, monkeypatch):
         monkeypatch.setattr(update_check, "_REPO", tmp_path)
         releases = {"lreview": "1.1.0", "jenkins-tool": "3.0.0"}
@@ -167,6 +206,7 @@ class TestOptions:
     def test_argparse(self, repo, capsys):
         (repo / "llm_tool_common/CHANGELOG.md").touch()
         write_version(repo, "1.2.3", "gerrit_cli")
+        commit(repo, "release")
         parser = argparse.ArgumentParser(prog="tool")
         parser.add_argument("--version", action=version.VersionAction, tool="gerrit")
         assert parser.parse_args([]) == argparse.Namespace()
@@ -178,6 +218,7 @@ class TestOptions:
     def test_click(self, repo):
         (repo / "llm_tool_common/CHANGELOG.md").touch()
         write_version(repo, "1.2.4", "jira_tool")
+        commit(repo, "release")
 
         @click.command()
         @version.version_option("jira")

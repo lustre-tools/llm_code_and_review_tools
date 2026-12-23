@@ -109,13 +109,18 @@ class TestVersion:
             assert f"gerrit-dashboard {__version__}" in html
 
     def test_version_is_a_release_string(self):
-        assert re.fullmatch(r"\d+\.\d+\.\d+", __version__)
+        # In a checkout, commits since the release follow as _g<sha>.
+        assert re.fullmatch(r"\d+\.\d+\.\d+(_g[0-9a-f]+)?", __version__)
 
     def test_version_comes_from_pyproject(self):
-        # The release workflow writes the version here.
+        # The release workflow writes X.Y.Z here; a checkout adds its
+        # commits since then to Z.
         from pathlib import Path
         text = (Path(__file__).parent.parent / "pyproject.toml").read_text()
-        assert re.search(r'^version = "([^"]+)"$', text, re.M).group(1) == __version__
+        released = re.search(r'^version = "(\d+)\.(\d+)\.(\d+)"$', text, re.M).groups()
+        running = re.match(r"(\d+)\.(\d+)\.(\d+)", __version__).groups()
+        assert running[:2] == released[:2]
+        assert int(running[2]) >= int(released[2])
 
 
 def get(tmp_path, page, design=None, **over):
