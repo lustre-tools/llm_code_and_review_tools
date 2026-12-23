@@ -24,7 +24,7 @@ help:
 	@echo "  make configure  Set up the credentials the tools need"
 	@echo "  make status     Show which tools have credentials configured"
 	@echo "  make uninstall  Uninstall all tools"
-	@echo "  make release [STEPS=\"pkg:major\"]     Preview origin/main and push its request tag"
+	@echo "  make release [VERSION=X.Y.Z] [STEPS=\"pkg:major\"]  Preview origin/main and push its request tag"
 	@echo "  make release-preview VERSION=X.Y.Z   Preview the release of HEAD"
 	@echo "  make test       Run the installer tests"
 	@echo "  make unit-test  Run every tool's offline test suite"

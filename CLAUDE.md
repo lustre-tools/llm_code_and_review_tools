@@ -385,13 +385,15 @@ changing a command. Implementation: `llm_tool_common/timing.py`.
 
 ## Commit messages and releases
 
-**Only the tag workflow releases packages.** In ordinary commits and PRs,
+**Only the Release workflow releases packages.** In ordinary commits and PRs,
 leave existing `[project].version` values and `CHANGELOG.md` files alone.
 Use disposable checkouts to test release preparation. Only create a
-release or push a tag when the user explicitly requests it. A maintainer pushes
-`release/X.Y.Z` on `main`. CI creates the final `vX.Y.Z` tag and publishes
-one wheel containing all tools. The wheel version is independent of each
-tool's version. Keep command entry points, dependencies and package data
+release or push a tag when the user explicitly requests it. This includes
+running the workflow manually. When `RELEASE_INTERVAL_DAYS` is enabled,
+scheduled snapshots commit the changed versions and changelogs to `main`
+without tags. Public releases add the `vX.Y.Z` tag and publish one wheel
+containing all tools. The wheel version is independent of each tool's
+version. Keep command entry points, dependencies and package data
 in each tool's `pyproject.toml` so both installation methods pick them up.
 
 Commit subjects name the tool and say what changed for its users, as
@@ -407,14 +409,15 @@ patch step: `--version` shows `0.7.5_g<sha>`, the 5th commit to that
 tool's directory since its release 0.7.0 (telemetry: `0.7.5`, counting
 `origin/main` only). A release takes every changed tool one minor step
 (0.7.5 -> 0.8.0). A major step is only ever the maintainer's call, one
-`<package>: major` line in the request tag's message.
+`<package>: major` line in the request tag's message or a
+`<package>:major` entry in the manual workflow's `steps` input.
 
 The first release moves all tools from shared `0.6.x` builds to `0.7.0`
 and writes their initial changelogs. Per-tool increments start with
 the second release.
-A maintainer releases with `make release [STEPS="lreview:major"]`
-(preview, confirm, push the tag); `make release-preview VERSION=X.Y.Z`
-is a read-only preview of HEAD.
+A maintainer releases with `make release [VERSION=X.Y.Z] [STEPS="lreview:major"]`
+(preview, confirm, push the request tag) or **Run workflow** on `main`.
+`make release-preview VERSION=X.Y.Z` is a read-only preview of HEAD.
 See [RELEASING.md](RELEASING.md).
 
 The installed-tool check in `install.sh` does not see a change of

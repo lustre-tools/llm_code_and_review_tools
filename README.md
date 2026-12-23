@@ -77,12 +77,15 @@ step (`gerrit-dashboard 0.7.5_g<sha>`); a release moves each changed tool
 one minor step (`0.8.0`). The release includes a `versions.json`
 inventory and SHA-256 checksums.
 
-Maintainers release with `make release`: it previews `origin/main`, asks,
-and pushes the request tag `release/X.Y.Z` that starts the build and
-creates the final tag `vX.Y.Z` on the generated release commit. A major
-step happens only when they name it (`STEPS="lreview:major"`).
-The first release starts every tool at `0.7.0`, above the shared
-`0.6.x` builds. Subsequent releases advance only the tools that changed.
+Maintainers can publish at any time with `make release` or **Actions →
+Release → Run workflow** on `main`. Set `VERSION=1.0.0` to choose the
+bundle version. Only an explicit step such as `STEPS="lreview:major"`
+raises a tool's major version.
+
+Set the repository variable `RELEASE_INTERVAL_DAYS` to enable periodic
+snapshots. Each snapshot updates the changed tools' versions and
+changelogs in `main` and saves the tested wheel in Actions without a tag.
+The next public release includes the notes from all pending snapshots.
 See [Releasing the tools](RELEASING.md) for setup and version rules.
 
 ## Install
