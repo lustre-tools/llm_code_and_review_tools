@@ -280,8 +280,12 @@ You must give `--summary` and `--description`:
   that show the cause, and any related tickets.
 
 Use the Jira project that matches the branch under test. For some
-projects, the Maloo form also needs `--version` and `--component`. For
-`--version`, pick the unreleased version that matches the branch.
+projects, the Maloo form also needs `--component`.  Always give
+`--version`, the Lustre version the failure was hit on: on master the
+last release before the build (a 2.17.90 build is `Lustre 2.17.0`), or
+the release of a maintenance build.  When the project's form lists no
+versions, set it on the new ticket afterwards with `jira
+set-affects-version <ticket> "<version>"` (jira-bug-research skill).
 
 `raise-bug` checks every value before it sends anything. A refusal names
 each missing or wrong value in one `INVALID_INPUT` error, with the

@@ -2749,3 +2749,53 @@ class TestCLIIssueAssign:
         assert data["data"]["assignee"] == "John Doe"
         put = [c for c in responses.calls if c.request.method == "PUT"][0]
         assert json.loads(put.request.body)["fields"]["assignee"] == {"name": "jdoe"}
+
+
+class TestAffectsVersion:
+    """create --affects-version and the set/remove-affects-version commands."""
+
+    @responses.activate
+    def test_create_sets_versions(self, runner, mock_env):
+        responses.add(
+            responses.POST, "https://jira.example.com/rest/api/2/issue",
+            json={"key": "LU-9", "id": "9", "self": "x"}, status=201,
+        )
+        result = runner.invoke(main, [
+            "--envelope", "create", "--project", "LU", "--type", "Bug",
+            "--summary", "crash", "--affects-version", "Lustre 2.17.0, Lustre 2.18.0",
+            "--fix-version", "Lustre 2.18.0",
+        ])
+        assert result.exit_code == 0, result.output
+        fields = json.loads(responses.calls[0].request.body)["fields"]
+        assert fields["versions"] == [{"name": "Lustre 2.17.0"}, {"name": "Lustre 2.18.0"}]
+        assert fields["fixVersions"] == [{"name": "Lustre 2.18.0"}]
+        data = json.loads(result.output)["data"]
+        assert data["affects_versions"] == ["Lustre 2.17.0", "Lustre 2.18.0"]
+
+    @responses.activate
+    def test_create_without_versions_sends_none(self, runner, mock_env):
+        responses.add(
+            responses.POST, "https://jira.example.com/rest/api/2/issue",
+            json={"key": "LU-9", "id": "9", "self": "x"}, status=201,
+        )
+        result = runner.invoke(main, [
+            "create", "--project", "LU", "--type", "Bug", "--summary", "crash",
+        ])
+        assert result.exit_code == 0, result.output
+        fields = json.loads(responses.calls[0].request.body)["fields"]
+        assert "versions" not in fields and "fixVersions" not in fields
+
+    @responses.activate
+    @pytest.mark.parametrize("argv,body", [
+        (["set-affects-version", "LU-1", "Lustre 2.17.0"],
+         {"update": {"versions": [{"add": {"name": "Lustre 2.17.0"}}]}}),
+        (["set-affects-version", "LU-1", "Lustre 2.17.0", "--replace"],
+         {"fields": {"versions": [{"name": "Lustre 2.17.0"}]}}),
+        (["remove-affects-version", "LU-1", "Lustre 2.17.0"],
+         {"update": {"versions": [{"remove": {"name": "Lustre 2.17.0"}}]}}),
+    ])
+    def test_commands(self, runner, mock_env, argv, body):
+        responses.add(responses.PUT, "https://jira.example.com/rest/api/2/issue/LU-1", status=204)
+        result = runner.invoke(main, argv)
+        assert result.exit_code == 0, result.output
+        assert json.loads(responses.calls[0].request.body) == body

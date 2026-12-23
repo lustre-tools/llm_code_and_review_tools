@@ -49,7 +49,8 @@ on a name match.
 ## Filing and updating
 
 ```bash
-jira create --project LU --type Bug --summary "..." --description "..."
+jira create --project LU --type Bug --summary "..." --description "..." \
+	--affects-version "Lustre 2.17.0"
 jira comment LU-12345 "..."
 jira update LU-12345 --summary "..."
 jira transition LU-12345 "In Progress"
@@ -58,6 +59,21 @@ jira assign LU-12345 <user>
 jira link LU-12345 LU-12346 --type Duplicate
 jira link-types                    # what link types exist
 ```
+
+Every new bug names the Lustre version it was hit on, in Affects
+Version/s (`--affects-version`, comma-separated for more than one).  The
+names are the project's releases, as `jira versions LU` lists them:
+
+- A release or maintenance build: that release (2.15.8 is `Lustre
+  2.15.8`).
+- A master build between releases: the last release before it, X.Y.0
+  for a build X.Y.Z.  2.17.58 or 2.17.90 (`lctl --version`, or the
+  build's version in Maloo) is `Lustre 2.17.0`.
+
+Put the exact version string, and the commit when you have it, in the
+description too, since the release name does not say which build.  When
+a ticket you update has no Affects Version/s, add it with `jira
+set-affects-version LU-12345 "Lustre 2.17.0"`.
 
 Check `jira transitions` before a `jira transition`: the available states
 depend on the workflow and the issue's current state, and guessing
@@ -70,10 +86,11 @@ To close a ticket, always move it to Resolved, never Closed:
 `"Cannot Reproduce"`, ...).  A Closed issue can no longer be modified,
 so labels can't be added and comments can't be edited afterwards.
 
-Labels, components and fix versions each have add and remove commands
-(`add-label` / `remove-label`, `set-component` / `remove-component`,
-`set-fix-version` / `remove-fix-version`). The `set-*` ones add and keep
-what is already there.
+Labels, components, fix versions and affects versions each have add and
+remove commands (`add-label` / `remove-label`, `set-component` /
+`remove-component`, `set-fix-version` / `remove-fix-version`,
+`set-affects-version` / `remove-affects-version`). The `set-*` ones add
+and keep what is already there.
 
 ## Connecting a failure to a bug
 

@@ -1268,6 +1268,40 @@ class JiraClient:
         }
         return self._request("PUT", f"issue/{key}", json_data=body, context=key)
 
+    def set_affects_versions(self, key: str, versions: list[str]) -> dict[str, Any]:
+        """
+        Set affects versions (the "versions" field) on an issue,
+        replacing existing ones.
+
+        Args:
+            key: Issue key
+            versions: Version names to set
+        """
+        body = {"fields": {"versions": [{"name": v} for v in versions]}}
+        return self._request("PUT", f"issue/{key}", json_data=body, context=key)
+
+    def add_affects_versions(self, key: str, versions: list[str]) -> dict[str, Any]:
+        """
+        Add affects versions to an issue without replacing existing ones.
+
+        Args:
+            key: Issue key
+            versions: Version names to add
+        """
+        body = {"update": {"versions": [{"add": {"name": v}} for v in versions]}}
+        return self._request("PUT", f"issue/{key}", json_data=body, context=key)
+
+    def remove_affects_versions(self, key: str, versions: list[str]) -> dict[str, Any]:
+        """
+        Remove affects versions from an issue.
+
+        Args:
+            key: Issue key
+            versions: Version names to remove
+        """
+        body = {"update": {"versions": [{"remove": {"name": v}} for v in versions]}}
+        return self._request("PUT", f"issue/{key}", json_data=body, context=key)
+
     # =========================================================================
     # Worklog Operations
     # =========================================================================

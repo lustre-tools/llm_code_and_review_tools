@@ -1913,3 +1913,18 @@ class TestRejectedToken:
         with pytest.raises(InvalidInputError):
             self._create(client)
         assert len(responses.calls) == 1
+
+
+class TestAffectsVersions:
+    """The affects versions are the issue's "versions" field."""
+
+    @responses.activate
+    @pytest.mark.parametrize("method,body", [
+        ("set_affects_versions", {"fields": {"versions": [{"name": "Lustre 2.17.0"}]}}),
+        ("add_affects_versions", {"update": {"versions": [{"add": {"name": "Lustre 2.17.0"}}]}}),
+        ("remove_affects_versions", {"update": {"versions": [{"remove": {"name": "Lustre 2.17.0"}}]}}),
+    ])
+    def test_body(self, client, method, body):
+        responses.add(responses.PUT, "https://jira.example.com/rest/api/2/issue/LU-1", status=204)
+        getattr(client, method)("LU-1", ["Lustre 2.17.0"])
+        assert json.loads(responses.calls[0].request.body) == body

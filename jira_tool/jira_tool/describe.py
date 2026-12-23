@@ -277,7 +277,7 @@ def get_tool_description() -> ToolDescription:
                 ],
                 examples=["jira versions LU"],
                 output_fields=["project_key", "total", "versions[].id", "versions[].name", "versions[].released", "versions[].release_date"],
-                next_actions=["set-fix-version"],
+                next_actions=["set-fix-version", "set-affects-version"],
             ),
             Command(
                 name="set-fix-version",
@@ -302,6 +302,31 @@ def get_tool_description() -> ToolDescription:
                 ],
                 examples=["jira remove-fix-version LU-19900 2.16.0"],
                 output_fields=["issue_key", "fix_versions_removed"],
+                next_actions=["get"],
+            ),
+            Command(
+                name="set-affects-version",
+                description="Add affects versions to an issue (additive; use --replace to replace all)",
+                usage="jira set-affects-version <KEY> <VERSION> [<VERSION> ...] [--replace]",
+                arguments=[
+                    Argument(name="key", description="Issue key or JIRA URL", required=True),
+                    Argument(name="versions", description="Version names to add", required=True),
+                    Argument(name="--replace", description="Replace all existing affects versions instead of adding", type="boolean", default=False),
+                ],
+                examples=['jira set-affects-version LU-19900 "Lustre 2.17.0"', 'jira set-affects-version LU-19900 "Lustre 2.17.0" --replace'],
+                output_fields=["issue_key", "affects_versions", "mode"],
+                next_actions=["get", "remove-affects-version"],
+            ),
+            Command(
+                name="remove-affects-version",
+                description="Remove affects versions from an issue",
+                usage="jira remove-affects-version <KEY> <VERSION> [<VERSION> ...]",
+                arguments=[
+                    Argument(name="key", description="Issue key or JIRA URL", required=True),
+                    Argument(name="versions", description="Version names to remove", required=True),
+                ],
+                examples=['jira remove-affects-version LU-19900 "Lustre 2.17.0"'],
+                output_fields=["issue_key", "affects_versions_removed"],
                 next_actions=["get"],
             ),
             Command(
@@ -404,7 +429,7 @@ def get_tool_description() -> ToolDescription:
             Command(
                 name="create",
                 description="Create a new issue",
-                usage="jira create --project <KEY> --type <TYPE> --summary <TEXT> [--labels L1,L2] [--epic EPIC-KEY]",
+                usage="jira create --project <KEY> --type <TYPE> --summary <TEXT> [--labels L1,L2] [--epic EPIC-KEY] [--affects-version V1,V2] [--fix-version V1,V2]",
                 arguments=[
                     Argument(name="--project", description="Project key (e.g., PROJ)", required=True),
                     Argument(name="--type", description="Issue type (e.g., Bug, Task)", required=True),
@@ -412,13 +437,16 @@ def get_tool_description() -> ToolDescription:
                     Argument(name="--description", description="Issue description"),
                     Argument(name="--labels", description="Comma-separated labels to set on the new issue"),
                     Argument(name="--epic", description="Epic issue key to add this issue to (e.g., PROJ-100). Custom field ID configurable via epic_link_field in ~/.jira-tool.json (default: customfield_10092)"),
+                    Argument(name="--affects-version", description="Comma-separated affects versions: the release(s) the problem was seen on. Names as 'jira versions <PROJECT>' lists them"),
+                    Argument(name="--fix-version", description="Comma-separated fix versions"),
                 ],
                 examples=[
                     'jira create --project PROJ --type Bug --summary "Login fails"',
                     'jira create --project PROJ --type Task --summary "Audit" --labels "audit,security"',
                     'jira create --project PROJ --type Task --summary "Sub-feature" --epic PROJ-100',
+                    'jira create --project LU --type Bug --summary "sanity test_1: crash" --affects-version "Lustre 2.17.0"',
                 ],
-                output_fields=["key", "id", "self", "labels", "epic"],
+                output_fields=["key", "id", "self", "labels", "epic", "affects_versions", "fix_versions"],
                 next_actions=["get", "comment", "transition"],
             ),
             Command(
