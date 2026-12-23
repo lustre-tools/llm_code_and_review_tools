@@ -73,9 +73,42 @@
   }
 
   // ---- loading the content ---------------------------------------------------
-  function load() {
+  // A card's identity across loads: its change and the section it is in.
+  function cardKey(c) {
+    var h = c.previousElementSibling;
+    while (h && !h.matches(".tl-tier, .tl-day, .tl-divider")) h = h.previousElementSibling;
+    return c.getAttribute("data-change") + "@" + (h ? h.id : "");
+  }
+  function cardState() {
+    var m = {};
+    root.querySelectorAll(".tl-card").forEach(function (c) {
+      m[cardKey(c)] = { open: c.open, latest: c.getAttribute("data-latest"),
+                        state: c.classList.contains("show-state") };
+    });
+    return m;
+  }
+  function cardAnchor() {
+    var line = stickyTop() + 8, cards = root.querySelectorAll(".tl-card");
+    for (var i = 0; i < cards.length; i++) {
+      var r = cards[i].getBoundingClientRect();
+      if (r.bottom > line && r.height) return { key: cardKey(cards[i]), top: r.top };
+    }
+    return null;
+  }
+  function flashCard(c) {
+    c.classList.remove("gd-flash");
+    void c.offsetWidth;
+    c.classList.add("gd-flash");
+    c.addEventListener("animationend", function () { c.classList.remove("gd-flash"); }, { once: true });
+  }
+
+  // keep: a refresh of what is shown (same view, same day) -- open cards stay
+  // open, the position stays, what is new is highlighted.
+  function load(opts) {
     if (loading) return;
     loading = true;
+    var keep = !!(opts && opts.keep && loaded);
+    var prev = keep ? cardState() : null, pos = keep ? cardAnchor() : null;
     var q = "timeline?tz=" + encodeURIComponent(tz) + "&view=" + view +
             (before ? "&before=" + encodeURIComponent(before) + "&days=5" : "");
     fetch(base + q)
@@ -89,7 +122,27 @@
         if (tl) setBadge(parseInt(tl.getAttribute("data-unread"), 10) || 0);
         wire();
         stickyTop();
-        if (before) {
+        if (keep) {
+          root.querySelectorAll(".tl-card").forEach(function (c) {
+            var p = prev[cardKey(c)];
+            if (p) {
+              c.open = p.open;
+              if (p.state) toggleState(c);
+              if (c.getAttribute("data-latest") > p.latest) flashCard(c);
+            } else {
+              flashCard(c);
+            }
+          });
+          if (pos) {
+            var cards = root.querySelectorAll(".tl-card");
+            for (var i = 0; i < cards.length; i++) {
+              if (cardKey(cards[i]) === pos.key) {
+                window.scrollBy(0, cards[i].getBoundingClientRect().top - pos.top);
+                break;
+              }
+            }
+          }
+        } else if (before) {
           var first = root.querySelector(".tl-day[id]");
           if (first) scrollToEl(first, false);
         }
@@ -111,7 +164,7 @@
     synced = true;
     note(tl.error ? "Last check of Gerrit failed: " + tl.error : "", !!tl.error);
     if (tl.unread != null && !loaded) setBadge(tl.unread);
-    if (active() && (was || !loaded)) load();
+    if (active() && (was || !loaded)) load({ keep: was });
   });
 
   if (pane) {

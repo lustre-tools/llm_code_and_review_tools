@@ -18,6 +18,11 @@ from .config import Config
 from .store import SNAPSHOT_SCHEMA
 
 
+def _epoch(ts: str | None) -> float:
+    dt = ci_parse.parse_gerrit_ts(ts)
+    return dt.timestamp() if dt else 0
+
+
 def _iso(ts: float) -> str:
     return datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
 
@@ -77,6 +82,10 @@ def build_record(change: dict, bundle: dict, config: Config) -> dict:
         "ps_age": ci_parse.age_str(rev.get("created")),
         "updated": change.get("updated", ""),
         "updated_age": ci_parse.age_str(change.get("updated")),
+        # the browser draws the ages from these (they stay current, and a
+        # row is not "changed" just because time passed)
+        "ps_epoch": _epoch(rev.get("created")),
+        "updated_epoch": _epoch(change.get("updated")),
         "owner": owner.get("name", ""),
         "owner_id": owner.get("_account_id"),
         "uploader": uploader.get("name", ""),

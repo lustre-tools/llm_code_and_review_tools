@@ -36,6 +36,7 @@ from gerrit_cli.client import GerritCommentsClient
 from werkzeug.middleware.proxy_fix import ProxyFix
 
 from . import __version__
+from . import board_diff
 from .classify import build_snapshot
 from .config import Config
 from .fetcher import GerritFetcher
@@ -311,6 +312,7 @@ def create_app(config: Config | None = None, start_refresher: bool = True) -> Fl
     app.jinja_env.globals["tlc_inline"] = tlc_inline
     app.jinja_env.globals["tlc_font_faces"] = tlc_font_faces
     app.jinja_env.globals["tlc_chrome_css"] = tlc_chrome_css
+    app.jinja_env.filters["bkey"] = board_diff.block_key
     # Honor X-Forwarded-{Proto,Host,Prefix} from the fronting nginx so
     # url_for() builds /gerrit/... URLs behind https://host/gerrit/.
     app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1, x_prefix=1)
@@ -514,6 +516,14 @@ def create_app(config: Config | None = None, start_refresher: bool = True) -> Fl
         ctx, resp = resolve_or_404(user)
         if resp:
             return resp
+        html = _render_board(ctx, user, form_error=request.args.get("werr", ""))
+        try:
+            return board_diff.annotate(html, board_diff.parse(html))
+        except ValueError:
+            log.exception("board blocks unbalanced; serving without update markers")
+            return html
+
+    def _render_board(ctx: UserCtx, user: str, form_error: str = "") -> str:
         state = ctx.state
         with state.lock:
             snapshot = state.snapshot
@@ -524,11 +534,46 @@ def create_app(config: Config | None = None, start_refresher: bool = True) -> Fl
             snapshot=snapshot,
             refreshing=refreshing,
             error=error,
-            form_error=request.args.get("werr", ""),
+            form_error=form_error,
             static_mode=False,
             gerrit_url=cfg.gerrit_base_url,
             user=user,
         )
+
+    _TC_RE = re.compile(r'<button data-tab="(\w+)"(?: class="([^"]*)")?[^>]*>[^<]*'
+                        r'<span class="tcount" data-tc="\w+">([^<]*)</span>')
+
+    @app.route("/<user>/api/board", methods=["POST"])
+    def api_board(user: str):
+        """What changed on the board since the page was built: the blocks
+        whose fingerprints the browser does not have (board_diff), and the
+        tab counts.  No Gerrit request: the current snapshot, drawn again."""
+        ctx, resp = resolve_or_404(user)
+        if resp:
+            return resp
+        payload = request.get_json(silent=True)
+        if not isinstance(payload, dict):
+            return jsonify({"error": "JSON body expected"}), 400
+        have = {}
+        for key, fps in (payload.get("b") or {}).items():
+            if isinstance(fps, list) and len(fps) == 2:
+                have[str(key)] = (str(fps[0]), str(fps[1]))
+        with ctx.state.lock:
+            snap = ctx.state.snapshot or {}
+        if not snap:
+            return jsonify({"reload": True})
+        html = _render_board(ctx, user)
+        try:
+            roots = board_diff.parse(html)
+        except ValueError:
+            log.exception("board blocks unbalanced")
+            return jsonify({"reload": True})
+        return jsonify({
+            "snapshot_id": snap.get("snapshot_id"),
+            "blocks": board_diff.diff(roots, have),
+            "tabs": {tab: {"n": n, "attn": "attn" in (cls or "")}
+                     for tab, cls, n in _TC_RE.findall(html)},
+        })
 
     @app.route("/<user>/api/data")
     def api_data(user: str):

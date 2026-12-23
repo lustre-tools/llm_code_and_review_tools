@@ -307,32 +307,32 @@
   </div>
 </div>
 
-{% if error %}<div class="banner">Last refresh problem: {{ error }}</div>{% endif %}
-{% if form_error %}<div class="banner">Watchlist: {{ form_error }}</div>{% endif %}
+<!--b:banners--><div class="gd-banners">{% if error %}<div class="banner">Last refresh problem: {{ error }}</div>{% endif %}
+{% if form_error %}<div class="banner">Watchlist: {{ form_error }}</div>{% endif %}</div><!--/b:banners-->
 
 {% if not snapshot %}
   <p class="empty">Fetching data from Gerrit for the first time — this page reloads automatically (takes ~1 min).</p>
 {% else %}
 
 {% set k = snapshot.kpis %}
-<div class="kpis">
+<!--b:kpis--><div class="kpis">
   <div class="kpi {{ 'alert' if k.action else 'calm' }}" data-tab="action" title="open tab"><div class="n">{{ k.action }}</div><div class="l">needs action</div></div>
   <div class="kpi {{ 'alert' if k.pings else 'calm' }}" data-tab="pings" title="open tab"><div class="n">{{ k.pings_open }}</div><div class="l">open pings</div></div>
   <div class="kpi" data-tab="action" title="open tab"><div class="n">{{ k.action_old }}</div><div class="l">longstanding</div></div>
   <div class="kpi" data-tab="mine" title="open tab"><div class="n">{{ k.in_ci }}</div><div class="l">in CI</div></div>
   <div class="kpi calm" data-tab="mine" title="open tab"><div class="n">{{ k.landing }}</div><div class="l">ready to land</div></div>
-</div>
+</div><!--/b:kpis-->
 
 <nav class="tabs" id="gd-tabs">
   {% if not static_mode %}<button data-tab="timeline" id="gd-tab-timeline" title="What happened on your changes">Timeline<span class="tcount" id="gd-tl-count">…</span></button>{% endif %}
-  <button data-tab="action" class="{{ 'attn' if k.action }}">Action<span class="tcount">{{ k.action }}</span></button>
-  <button data-tab="pings" class="{{ 'attn' if k.pings }}">Mentions<span class="tcount">{{ k.pings_open }}</span></button>
-  <button data-tab="watchlist">Watchlist<span class="tcount">{{ k.watch }}</span></button>
-  <button data-tab="mine">My patches<span class="tcount">{{ k.mine_open }}</span></button>
-  <button data-tab="carry">Carrying<span class="tcount">{{ k.carry_open }}</span></button>
-  <button data-tab="reviews">Reviews<span class="tcount">{{ k.reviews }}</span></button>
-  <button data-tab="cc">CC<span class="tcount">{{ snapshot.cc|length }}</span></button>
-  <button data-tab="merged" id="gd-tab-merged">Merged<span class="tcount">{{ k.merged }}</span></button>
+  <button data-tab="action" class="{{ 'attn' if k.action }}">Action<span class="tcount" data-tc="action">{{ k.action }}</span></button>
+  <button data-tab="pings" class="{{ 'attn' if k.pings }}">Mentions<span class="tcount" data-tc="pings">{{ k.pings_open }}</span></button>
+  <button data-tab="watchlist">Watchlist<span class="tcount" data-tc="watchlist">{{ k.watch }}</span></button>
+  <button data-tab="mine">My patches<span class="tcount" data-tc="mine">{{ k.mine_open }}</span></button>
+  <button data-tab="carry">Carrying<span class="tcount" data-tc="carry">{{ k.carry_open }}</span></button>
+  <button data-tab="reviews">Reviews<span class="tcount" data-tc="reviews">{{ k.reviews }}</span></button>
+  <button data-tab="cc">CC<span class="tcount" data-tc="cc">{{ snapshot.cc|length }}</span></button>
+  <button data-tab="merged" id="gd-tab-merged">Merged<span class="tcount" data-tc="merged">{{ k.merged }}</span></button>
   <span class="search"><input type="search" id="gd-search" placeholder="filter — press /" spellcheck="false"></span>
   {% if snapshot.branches|length > 1 %}
   <span class="bfilter" id="gd-bfilter">
@@ -389,7 +389,7 @@
   {% if r.queued %}<span class="chip tag">{{ r.queued_tag }}</span>{% endif %}
   {% if r.starred %}<span class="chip warn">★</span>{% endif %}
   {% if r.hidden %}<span class="chip">hidden</span>{% endif %}
-  {% if r.stalled %}<span class="chip warn">stalled {{ r.updated_age }}</span>{% endif %}
+  {% if r.stalled %}<span class="chip warn">stalled <span data-gd-epoch="{{ r.updated_epoch }}" data-gd-age>{{ r.updated_age }}</span></span>{% endif %}
   {% if r.unresolved %}<span class="chip warn">{{ r.unresolved }} unresolved</span>{% endif %}
   <span class="chip mono" title="{{ r.insertions + r.deletions }} lines changed">{{ r.size_bucket }} <span class="ins">+{{ r.insertions }}</span> <span class="del">−{{ r.deletions }}</span></span>
 {%- endmacro %}
@@ -402,8 +402,8 @@
   {%- endif %}
 {%- endmacro %}
 
-{% macro row(r, show_owner=False, watch=False, open_detail=False, merged=False, pings_only=False) %}
-<details class="row {{ r.tone }}{{ ' is-hidden' if r.hidden }}" data-branch="{{ r.branch }}" data-number="{{ r.number }}" {% if r.hidden %}data-hidden="1"{% endif %} {{ 'open' if open_detail }}>
+{% macro row(r, show_owner=False, watch=False, open_detail=False, merged=False, pings_only=False, slot='') %}
+<!--b:{{ (slot ~ ':' ~ r.number)|bkey }}--><details class="row {{ r.tone }}{{ ' is-hidden' if r.hidden }}" data-branch="{{ r.branch }}" data-number="{{ r.number }}" {% if r.hidden %}data-hidden="1"{% endif %} {{ 'open' if open_detail }}>
   <summary>
     <div class="rgrid">
       <a class="num" href="{{ r.url }}" target="_blank" rel="noopener" title="open in Gerrit">{{ r.number }}</a>
@@ -422,7 +422,7 @@
       <div class="chips">
         {{ badges(r) }}
       </div>
-      <div class="age">{{ r.updated_age }}</div>
+      <div class="age" data-gd-epoch="{{ r.updated_epoch }}" data-gd-age>{{ r.updated_age }}</div>
       {% if writable and r.status == 'NEW' %}
         {% if r.hidden %}
           <button class="rhide runhide" data-unhide="{{ r.number }}" title="unhide patch">+</button>
@@ -566,7 +566,7 @@
       <div class="line">build/test results are from <strong>PS{{ r.ci_ps }}</strong> — PS{{ r.ci_ps + 1 }}…PS{{ r.ps }} changed only the commit message (votes copied, CI not re-run)</div>
     {% endif %}
     {% endif %}{# /not pings_only #}
-    <div class="line">owner <strong>{{ r.owner }}</strong> · uploader <strong>{{ r.uploader }}</strong> · PS{{ r.ps }} uploaded {{ r.ps_age }} ago · {{ r.status }}{% if r.backport %} · backport{% endif %} · <a href="{{ r.url }}" target="_blank" rel="noopener">open in Gerrit ↗</a></div>
+    <div class="line">owner <strong>{{ r.owner }}</strong> · uploader <strong>{{ r.uploader }}</strong> · PS{{ r.ps }} uploaded <span data-gd-epoch="{{ r.ps_epoch }}" data-gd-age>{{ r.ps_age }}</span> ago · {{ r.status }}{% if r.backport %} · backport{% endif %} · <a href="{{ r.url }}" target="_blank" rel="noopener">open in Gerrit ↗</a></div>
     {% if writable %}
       <div style="margin-top:6px" class="rowactions">
         {% if watch %}
@@ -588,14 +588,14 @@
       <details class="cmsg"><summary>commit message</summary><pre>{{ r.commit_msg }}</pre></details>
     {% endif %}
   </div>
-</details>
+</details><!--/b:{{ (slot ~ ':' ~ r.number)|bkey }}-->
 {% endmacro %}
 
 {% macro group(title, rows, show_owner=False, gid=None, tone='') %}
-  <details class="grp{{ ' is-empty' if not rows }}"{% if gid %} id="grp-{{ gid }}"{% endif %} {{ 'open' if rows }}>
-    <summary class="{{ 't' ~ tone if tone }}"><span class="caret">▶</span><h3>{{ title }}</h3> <span class="count">({{ rows|length }})</span></summary>
-    {% for r in rows %}{{ row(r, show_owner=show_owner) }}{% else %}<div class="empty">nothing here right now</div>{% endfor %}
-  </details>
+  <!--b:{{ ('g:' ~ gid)|bkey }}--><details class="grp{{ ' is-empty' if not rows }}"{% if gid %} id="grp-{{ gid }}"{% endif %} {{ 'open' if rows }}>
+    <!--b:{{ ('gs:' ~ gid)|bkey }}--><summary class="{{ 't' ~ tone if tone }}"><span class="caret">▶</span><h3>{{ title }}</h3> <span class="count">({{ rows|length }})</span></summary><!--/b:{{ ('gs:' ~ gid)|bkey }}-->
+    {% for r in rows %}{{ row(r, show_owner=show_owner, slot=gid) }}{% else %}<div class="empty">nothing here right now</div>{% endfor %}
+  </details><!--/b:{{ ('g:' ~ gid)|bkey }}-->
 {% endmacro %}
 
 {% macro state_groups(m, sec, show_owner=False) %}
@@ -606,12 +606,12 @@
                ('waiting', 'Waiting on reviewers', 'Waiting', m.waiting, ''),
                ('landing', 'Ready to land', 'Ready to land', m.landing, 'ok'),
                ('parked', 'Parked (WIP / self-blocked)', 'Parked', m.parked, '')] %}
-  <nav class="grpnav">
+  <!--b:{{ ('gn:' ~ sec ~ ':state')|bkey }}--><nav class="grpnav">
     {% for key, title, short, rows, tone in gl if rows %}
       <a href="#grp-{{ sec }}-{{ key }}">{{ short }}<span class="n">{{ rows|length }}</span></a>
     {% endfor %}
     <span class="gn-x"><a href="#" data-gx="1">expand all</a><a href="#" data-gx="0">collapse all</a></span>
-  </nav>
+  </nav><!--/b:{{ ('gn:' ~ sec ~ ':state')|bkey }}-->
   {% for key, title, short, rows, tone in gl %}
     {{ group(title, rows, show_owner=show_owner, gid=sec ~ '-' ~ key, tone=tone) }}
   {% endfor %}
@@ -619,12 +619,12 @@
 
 {% macro tag_groups(bytag, sec, show_owner=False) %}
   {% if bytag %}
-  <nav class="grpnav">
+  <!--b:{{ ('gn:' ~ sec ~ ':tag')|bkey }}--><nav class="grpnav">
     {% for tag, rows in bytag.items() if rows %}
       <a href="#grp-{{ sec }}-tag-{{ tag|lower|replace(' ', '-')|replace('(', '')|replace(')', '')|replace('/', '-') }}">{{ tag }}<span class="n">{{ rows|length }}</span></a>
     {% endfor %}
     <span class="gn-x"><a href="#" data-gx="1">expand all</a><a href="#" data-gx="0">collapse all</a></span>
-  </nav>
+  </nav><!--/b:{{ ('gn:' ~ sec ~ ':tag')|bkey }}-->
   {% endif %}
   {% for tag, rows in bytag.items() %}
     {{ group(tag, rows, show_owner=show_owner, gid=sec ~ '-tag-' ~ tag|lower|replace(' ', '-')|replace('(', '')|replace(')', '')|replace('/', '-')) }}
@@ -639,40 +639,40 @@
 </section>
 {% endif %}
 
-<section id="tab-action" class="tabpane">
-  <div class="sechead"><h2>Needs your action</h2>
-    <span class="count">{{ snapshot.action|length }} new{% if snapshot.action_old %} · {{ snapshot.action_old|length }} longstanding{% endif %}</span></div>
+<!--b:pane:action--><section id="tab-action" class="tabpane">
+  <!--b:ph:action--><div class="sechead"><h2>Needs your action</h2>
+    <span class="count">{{ snapshot.action|length }} new{% if snapshot.action_old %} · {{ snapshot.action_old|length }} longstanding{% endif %}</span></div><!--/b:ph:action-->
   {% for r in snapshot.action %}
-    {{ row(r, show_owner=True) }}
+    {{ row(r, slot='action', show_owner=True) }}
   {% else %}
     <div class="empty">No new signals — nothing fresh needs your attention.</div>
   {% endfor %}
   {% if snapshot.action_old %}
-  <details class="grp" id="grp-action-old" open>
-    <summary><span class="caret">▶</span><h3>Longstanding (signal older than a week)</h3> <span class="count">({{ snapshot.action_old|length }})</span></summary>
+  <!--b:g:action-old--><details class="grp" id="grp-action-old" open>
+    <!--b:gs:action-old--><summary><span class="caret">▶</span><h3>Longstanding (signal older than a week)</h3> <span class="count">({{ snapshot.action_old|length }})</span></summary><!--/b:gs:action-old-->
     {% for r in snapshot.action_old %}
-      {{ row(r, show_owner=True) }}
+      {{ row(r, slot='action-old', show_owner=True) }}
     {% endfor %}
-  </details>
+  </details><!--/b:g:action-old-->
   {% endif %}
-</section>
+</section><!--/b:pane:action-->
 
-<section id="tab-pings" class="tabpane">
-  <div class="sechead"><h2>Mentions</h2>
-    <span class="count">{{ snapshot.kpis.pings }} waiting on you · {{ snapshot.kpis.pings_open }} open</span></div>
+<!--b:pane:pings--><section id="tab-pings" class="tabpane">
+  <!--b:ph:pings--><div class="sechead"><h2>Mentions</h2>
+    <span class="count">{{ snapshot.kpis.pings }} waiting on you · {{ snapshot.kpis.pings_open }} open</span></div><!--/b:ph:pings-->
   <p class="secnote">Unresolved threads where someone @-mentioned you (username, email or
   full name) — the pings that drown in Gerrit's email. Red: you have not replied since
   the ping. Muted: you replied, but the thread is still open, so it stays on the list
   until someone resolves it. Both clear on the refresh after the thread is resolved.</p>
   {% for r in snapshot.pinged %}
-    {{ row(r, show_owner=True, open_detail=True, pings_only=True) }}
+    {{ row(r, slot='pings', show_owner=True, open_detail=True, pings_only=True) }}
   {% else %}
     <div class="empty">No unanswered pings — nobody is waiting on a mention.</div>
   {% endfor %}
-</section>
+</section><!--/b:pane:pings-->
 
-<section id="tab-watchlist" class="tabpane">
-  <div class="sechead"><span class="count">{{ snapshot.watch|length }} watched</span></div>
+<!--b:pane:watchlist--><section id="tab-watchlist" class="tabpane">
+  <!--b:ph:watchlist--><div class="sechead"><span class="count">{{ snapshot.watch|length }} watched</span></div><!--/b:ph:watchlist-->
   {% if writable %}
   <form class="watchadd" method="post" action="{{ url_for('watchlist_add_form', user=user) }}">
     <input type="text" name="change" placeholder="change # or Gerrit URL" required>
@@ -681,91 +681,93 @@
   </form>
   {% endif %}
   {% for r in snapshot.watch %}
-    {{ row(r, show_owner=True, watch=True, open_detail=(r.test.state == 'FAIL')) }}
+    {{ row(r, slot='watch', show_owner=True, watch=True, open_detail=(r.test.state == 'FAIL')) }}
   {% else %}
     <div class="empty">Nothing watched.{% if writable %} Add a change above — e.g. after rebasing someone's patch — and its build/test state shows up here.{% else %} The watchlist is managed on the live app.{% endif %}</div>
   {% endfor %}
-</section>
+</section><!--/b:pane:watchlist-->
 
-<section id="tab-mine" class="tabpane">
+<!--b:pane:mine--><section id="tab-mine" class="tabpane">
   {% set m = snapshot.mine %}
-  <div class="sechead">
+  <!--b:ph:mine--><div class="sechead">
     <span class="count">{{ m.failed|length + m.feedback|length + m.in_ci|length + m.needs_reviewers|length + m.waiting|length + m.landing|length + m.parked|length }} open</span>
     <div class="viewtoggle" data-section="mine">
       <button type="button" data-view="state" class="active">by state</button>
       <button type="button" data-view="tag">by tag</button>
     </div>
-  </div>
+  </div><!--/b:ph:mine-->
   <div class="view-state" id="mine-state">{{ state_groups(m, 'mine') }}</div>
   <div class="view-tag hidden" id="mine-tag">{{ tag_groups(snapshot.mine_by_tag, 'mine') }}</div>
-</section>
+</section><!--/b:pane:mine-->
 
-<section id="tab-carry" class="tabpane">
+<!--b:pane:carry--><section id="tab-carry" class="tabpane">
   {% set c = snapshot.carry %}
-  <div class="sechead"><h2>Carrying — uploaded by me, owned by others</h2>
+  <!--b:ph:carry--><div class="sechead"><h2>Carrying — uploaded by me, owned by others</h2>
     <span class="count">{{ c.failed|length + c.feedback|length + c.in_ci|length + c.needs_reviewers|length + c.waiting|length + c.landing|length + c.parked|length }} open</span>
     <div class="viewtoggle" data-section="carry">
       <button type="button" data-view="state" class="active">by state</button>
       <button type="button" data-view="tag">by tag</button>
     </div>
-  </div>
+  </div><!--/b:ph:carry-->
   <div class="view-state" id="carry-state">{{ state_groups(c, 'carry', show_owner=True) }}</div>
   <div class="view-tag hidden" id="carry-tag">{{ tag_groups(snapshot.carry_by_tag, 'carry', show_owner=True) }}</div>
-</section>
+</section><!--/b:pane:carry-->
 
-<section id="tab-reviews" class="tabpane">
+<!--b:pane:reviews--><section id="tab-reviews" class="tabpane">
   {% set v = snapshot.reviews %}
-  <div class="sechead">
-    <span class="count">{{ v.re_review|length + v.requested|length + v.later|length + v.done|length }} open</span></div>
-  <nav class="grpnav">
+  <!--b:ph:reviews--><div class="sechead">
+    <span class="count">{{ v.re_review|length + v.requested|length + v.later|length + v.done|length }} open</span></div><!--/b:ph:reviews-->
+  <!--b:gn:reviews--><nav class="grpnav">
     {% if v.re_review %}<a href="#grp-reviews-rereview">Re-review<span class="n">{{ v.re_review|length }}</span></a>{% endif %}
     {% if v.requested %}<a href="#grp-reviews-requested">CI green<span class="n">{{ v.requested|length }}</span></a>{% endif %}
     {% if v.later %}<a href="#grp-reviews-later">CI pending<span class="n">{{ v.later|length }}</span></a>{% endif %}
     {% if v.done %}<a href="#grp-reviews-done">Voted<span class="n">{{ v.done|length }}</span></a>{% endif %}
     <span class="gn-x"><a href="#" data-gx="1">expand all</a><a href="#" data-gx="0">collapse all</a></span>
-  </nav>
+  </nav><!--/b:gn:reviews-->
   {{ group('Re-review needed — new patchset since your vote', v.re_review, show_owner=True, gid='reviews-rereview', tone='p1') }}
   {{ group('Awaiting your review — CI green', v.requested, show_owner=True, gid='reviews-requested') }}
   {{ group('Awaiting review — CI not green yet', v.later, show_owner=True, gid='reviews-later') }}
   {{ group('Voted on current patchset', v.done, show_owner=True, gid='reviews-done') }}
-</section>
+</section><!--/b:pane:reviews-->
 
-<section id="tab-cc" class="tabpane">
-  <div class="sechead"><h2>CC'd — on your radar, review not requested</h2>
-    <span class="count">({{ snapshot.cc|length }})</span></div>
+<!--b:pane:cc--><section id="tab-cc" class="tabpane">
+  <!--b:ph:cc--><div class="sechead"><h2>CC'd — on your radar, review not requested</h2>
+    <span class="count">({{ snapshot.cc|length }})</span></div><!--/b:ph:cc-->
   {% for r in snapshot.cc %}
-    {{ row(r, show_owner=True) }}
+    {{ row(r, slot='cc', show_owner=True) }}
   {% else %}
     <div class="empty">You are not CC'd on any open changes.</div>
   {% endfor %}
-</section>
+</section><!--/b:pane:cc-->
 
-<section id="tab-merged" class="tabpane">
-  <div class="sechead"><h2>Merged — last 30 days</h2><span class="count">({{ snapshot.merged|length }})</span></div>
+<!--b:pane:merged--><section id="tab-merged" class="tabpane">
+  <!--b:ph:merged--><div class="sechead"><h2>Merged — last 30 days</h2><span class="count">({{ snapshot.merged|length }})</span></div><!--/b:ph:merged-->
   {% for r in snapshot.merged %}
-    {{ row(r, show_owner=True, merged=True) }}
+    {{ row(r, slot='merged', show_owner=True, merged=True) }}
   {% else %}
     <div class="empty">Nothing merged in the last 30 days.</div>
   {% endfor %}
-</section>
+</section><!--/b:pane:merged-->
 
-<footer>
+<!--b:foot--><footer>
   snapshot {{ snapshot.snapshot_id }} · generated <span data-gd-epoch="{{ snapshot.fetched_at }}">{{ snapshot.generated_at }}</span> · read-only against Gerrit · <span class="gd-version">gerrit-dashboard {{ gd_version }}</span>
-</footer>
+</footer><!--/b:foot-->
 {% endif %}
 
 </div>
 <script>
   const STATIC_MODE = {{ 'true' if static_mode else 'false' }};
 
-  const SNAP_ID = {{ (snapshot.snapshot_id if snapshot else '')|tojson }};
+  let SNAP_ID = {{ (snapshot.snapshot_id if snapshot else '')|tojson }};
   const BASE = {{ url_for('index', user=user)|tojson }};  // e.g. "/gerrit/<user>/"
   const LSKEY = 'gd-' + {{ user|tojson }};  // per-user browser prefs
 
   // tab navigation, persisted; scroll to top so the pane starts at its head
   const tabbar = document.getElementById('gd-tabs');
+  let currentTab = 'action';
   function setTab(name) {
     if (!document.getElementById('tab-' + name)) name = 'action';
+    currentTab = name;
     document.querySelectorAll('.tabpane').forEach(p =>
       p.classList.toggle('active', p.id === 'tab-' + name));
     if (tabbar) tabbar.querySelectorAll('button').forEach(b =>
@@ -775,8 +777,6 @@
   if (tabbar) {
     tabbar.querySelectorAll('button').forEach(b =>
       b.addEventListener('click', () => { setTab(b.getAttribute('data-tab')); window.scrollTo(0, 0); }));
-    document.querySelectorAll('.kpi[data-tab]').forEach(k =>
-      k.addEventListener('click', () => setTab(k.getAttribute('data-tab'))));
     const first = document.getElementById('tab-timeline') ? 'timeline' : 'action';
     let saved = first;
     try { saved = localStorage.getItem(LSKEY + '-tab') || first; } catch (e) {}
@@ -922,52 +922,65 @@
   }
   applyVisibility();
 
-  // per-group collapse persisted (groups render open server-side);
-  // search-driven auto-opens are not persisted
-  document.querySelectorAll('details.grp[id]').forEach(g => {
-    const key = LSKEY + '-' + g.id;
-    try { if (localStorage.getItem(key) === '0') g.open = false; } catch (e) {}
-    g.addEventListener('toggle', () => {
-      if (suppressPersist) return;
-      autoOpened.delete(g);  // a manual toggle takes ownership
-      try { localStorage.setItem(key, g.open ? '1' : '0'); } catch (e) {}
+  // Wiring that new or replaced blocks need as well: run on load and after
+  // each in-place update (board.js); what is wired already is skipped.
+  function wireBoard() {
+    document.querySelectorAll('.kpi[data-tab]:not([data-w])').forEach(k => {
+      k.dataset.w = '1';
+      k.addEventListener('click', () => setTab(k.getAttribute('data-tab')));
     });
-  });
-
-  // jump nav: open a collapsed target before scrolling; expand/collapse all
-  document.querySelectorAll('.grpnav a[href^="#grp-"]').forEach(a => {
-    a.addEventListener('click', () => {
-      const t = document.getElementById(a.getAttribute('href').slice(1));
-      if (t && !t.open) t.open = true;
-    });
-  });
-  document.querySelectorAll('[data-gx]').forEach(b => {
-    b.addEventListener('click', ev => {
-      ev.preventDefault();
-      const scope = b.closest('.view-state, .view-tag, .tabpane');
-      const want = b.getAttribute('data-gx') === '1';
-      scope.querySelectorAll('details.grp').forEach(g => {
-        if (!g.classList.contains('is-empty') || !want) g.open = want;
+    // per-group collapse persisted (groups render open server-side);
+    // search-driven auto-opens are not persisted
+    document.querySelectorAll('details.grp[id]:not([data-w])').forEach(g => {
+      g.dataset.w = '1';
+      const key = LSKEY + '-' + g.id;
+      try { if (localStorage.getItem(key) === '0') g.open = false; } catch (e) {}
+      g.addEventListener('toggle', () => {
+        if (suppressPersist) return;
+        autoOpened.delete(g);  // a manual toggle takes ownership
+        try { localStorage.setItem(key, g.open ? '1' : '0'); } catch (e) {}
       });
     });
-  });
-
-  // view toggles (state | tag), persisted per section
-  document.querySelectorAll('.viewtoggle').forEach(tg => {
-    const section = tg.getAttribute('data-section');
-    const apply = (view) => {
-      document.getElementById(section + '-state').classList.toggle('hidden', view !== 'state');
-      document.getElementById(section + '-tag').classList.toggle('hidden', view !== 'tag');
+    // jump nav: open a collapsed target before scrolling; expand/collapse all
+    document.querySelectorAll('.grpnav a[href^="#grp-"]:not([data-w])').forEach(a => {
+      a.dataset.w = '1';
+      a.addEventListener('click', () => {
+        const t = document.getElementById(a.getAttribute('href').slice(1));
+        if (t && !t.open) t.open = true;
+      });
+    });
+    document.querySelectorAll('[data-gx]:not([data-w])').forEach(b => {
+      b.dataset.w = '1';
+      b.addEventListener('click', ev => {
+        ev.preventDefault();
+        const scope = b.closest('.view-state, .view-tag, .tabpane');
+        const want = b.getAttribute('data-gx') === '1';
+        scope.querySelectorAll('details.grp').forEach(g => {
+          if (!g.classList.contains('is-empty') || !want) g.open = want;
+        });
+      });
+    });
+    // view toggles (state | tag), persisted per section
+    document.querySelectorAll('.viewtoggle:not([data-w])').forEach(tg => {
+      tg.dataset.w = '1';
+      const section = tg.getAttribute('data-section');
+      const apply = (view) => {
+        document.getElementById(section + '-state').classList.toggle('hidden', view !== 'state');
+        document.getElementById(section + '-tag').classList.toggle('hidden', view !== 'tag');
+        tg.querySelectorAll('button').forEach(b =>
+          b.classList.toggle('active', b.getAttribute('data-view') === view));
+        try { localStorage.setItem(LSKEY + '-view-' + section, view); } catch (e) {}
+      };
       tg.querySelectorAll('button').forEach(b =>
-        b.classList.toggle('active', b.getAttribute('data-view') === view));
-      try { localStorage.setItem(LSKEY + '-view-' + section, view); } catch (e) {}
-    };
-    tg.querySelectorAll('button').forEach(b =>
-      b.addEventListener('click', () => apply(b.getAttribute('data-view'))));
-    let saved = null;
-    try { saved = localStorage.getItem(LSKEY + '-view-' + section); } catch (e) {}
-    if (saved === 'tag') apply('tag');
-  });
+        b.addEventListener('click', () => apply(b.getAttribute('data-view'))));
+      let saved = null;
+      try { saved = localStorage.getItem(LSKEY + '-view-' + section); } catch (e) {}
+      apply(saved === 'tag' ? 'tag' : 'state');
+    });
+  }
+  wireBoard();
+  window.gdBoardHooks = {base: BASE, wire: wireBoard, visibility: applyVisibility,
+                         setTab: setTab, currentTab: () => currentTab};
 
   if (!STATIC_MODE) {
     const statusEl = document.getElementById('gd-status');
@@ -976,22 +989,17 @@
     const progFill = document.getElementById('gd-prog-fill');
     const progLabel = document.getElementById('gd-prog-label');
     let busy = false;
-    // Once someone reads or clicks, new data does not reload the page
-    // under them: a button offers it instead.
-    let touched = false;
-    ['click', 'keydown'].forEach(t => document.addEventListener(t, () => { touched = true; }, {passive: true}));
-    window.addEventListener('scroll', () => { if (window.scrollY > 150) touched = true; }, {passive: true});
-    let reloadBtn = null;
-    function offerReload() {
-      if (reloadBtn) return;
-      reloadBtn = document.createElement('button');
-      reloadBtn.type = 'button';
-      reloadBtn.className = 'tlc-btn tlc-btn--sm gd-reload';
-      reloadBtn.textContent = 'updated · show';
-      reloadBtn.title = 'New data for the other tabs: reload the page';
-      reloadBtn.addEventListener('click', () => location.reload());
-      progEl.parentNode.insertBefore(reloadBtn, progEl);
+    let fetchedAt = 0;
+    // The one Refresh button says when the data is getting old.
+    const STALE_SECONDS = 900;
+    function showStale() {
+      const b = document.getElementById('gd-refresh');
+      if (!b || !fetchedAt) return;
+      const stale = Date.now() / 1000 - fetchedAt > STALE_SECONDS;
+      b.classList.toggle('gd-stale', stale);
+      b.textContent = stale ? 'Out of date · refresh' : 'Refresh';
     }
+    setInterval(showStale, 30000);
     async function poll() {
       try {
         const r = await fetch(BASE + 'api/status');
@@ -1027,8 +1035,12 @@
           }
         }
         if (document.activeElement !== intervalEl) intervalEl.value = String(s.interval);
-        if (s.snapshot_id && s.snapshot_id !== SNAP_ID && !busy) {
-          if (!touched) location.reload(); else offerReload();
+        if (s.fetched_at) { fetchedAt = s.fetched_at; showStale(); }
+        // New data: the board updates in place -- only what changed, the
+        // rest stays as it is (board.js).
+        if (s.snapshot_id && s.snapshot_id !== SNAP_ID && !busy && window.gdBoard) {
+          const id = await window.gdBoard.update();
+          if (id) SNAP_ID = id;
         }
       } catch (e) { /* server briefly away; retry next tick */ }
       // fast ticks while a refresh runs so the bar actually moves
@@ -1041,6 +1053,13 @@
     fetch(BASE + 'api/refresh', {method: 'POST', headers: {'Content-Type': 'application/json'},
                                  body: JSON.stringify({open: true})})
       .catch(() => {}).finally(() => schedulePoll(300));
+    // Coming back to the page's browser tab works like opening it.
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) return;
+      fetch(BASE + 'api/refresh', {method: 'POST', headers: {'Content-Type': 'application/json'},
+                                   body: JSON.stringify({open: true})})
+        .catch(() => {}).finally(() => schedulePoll(300));
+    });
 
     intervalEl.addEventListener('change', async () => {
       await fetch(BASE + 'api/interval', {method: 'POST',
@@ -1056,54 +1075,39 @@
       schedulePoll(400);  // pick up the progress bar quickly
     });
 
-    document.querySelectorAll('[data-rm]').forEach(el => {
-      el.addEventListener('click', async (ev) => {
-        ev.preventDefault();
+    // The rows' buttons, for every row whenever it arrived: one listener.
+    document.addEventListener('click', async (ev) => {
+      const el = ev.target.closest && ev.target.closest('[data-rm], [data-hide], [data-unhide], [data-watch]');
+      if (!el || el.closest('.tl-row-slot')) return;
+      ev.preventDefault();  // a button in a row's summary must not toggle the row
+      const row = el.closest('details.row');
+      if (el.hasAttribute('data-rm')) {
         await fetch(BASE + 'api/watchlist/' + el.getAttribute('data-rm'), {method: 'DELETE'});
-        el.closest('details.row').style.display = 'none';
-      });
-    });
-
-    document.querySelectorAll('[data-hide]').forEach(el => {
-      el.addEventListener('click', async (ev) => {
-        ev.preventDefault(); ev.stopPropagation();  // don't toggle the row
-        const n = el.getAttribute('data-hide');
-        const row = el.closest('details.row');
-        row.setAttribute('data-hidden', '1');
-        row.classList.add('is-hidden');
+        if (row) row.style.display = 'none';
+      } else if (el.hasAttribute('data-hide')) {
+        if (row) { row.setAttribute('data-hidden', '1'); row.classList.add('is-hidden'); }
         applyVisibility();
         await fetch(BASE + 'api/hidden', {method: 'POST',
           headers: {'Content-Type': 'application/json'},
-          body: JSON.stringify({change: n})});
-      });
-    });
-    document.querySelectorAll('[data-unhide]').forEach(el => {
-      el.addEventListener('click', async (ev) => {
-        ev.preventDefault(); ev.stopPropagation();
-        const n = el.getAttribute('data-unhide');
-        const row = el.closest('details.row');
-        row.removeAttribute('data-hidden');
-        row.classList.remove('is-hidden', 'hhidden');
+          body: JSON.stringify({change: el.getAttribute('data-hide')})});
+      } else if (el.hasAttribute('data-unhide')) {
+        if (row) { row.removeAttribute('data-hidden'); row.classList.remove('is-hidden', 'hhidden'); }
         if (el.classList.contains('wadd')) {
           el.textContent = 'unhidden — appears after refresh';
           el.disabled = true;
         }
-        await fetch(BASE + 'api/hidden/' + n, {method: 'DELETE'});
-      });
-    });
-
-    document.querySelectorAll('[data-watch]').forEach(el => {
-      el.addEventListener('click', async (ev) => {
-        ev.preventDefault();
+        await fetch(BASE + 'api/hidden/' + el.getAttribute('data-unhide'), {method: 'DELETE'});
+      } else if (el.hasAttribute('data-watch')) {
         el.disabled = true; el.textContent = 'adding…';
         const r = await fetch(BASE + 'api/watchlist', {method: 'POST',
           headers: {'Content-Type': 'application/json'},
           body: JSON.stringify({change: el.getAttribute('data-watch')})});
         el.textContent = r.ok ? 'watching — appears after refresh' : 'failed (already watched?)';
-      });
+      }
     });
   }
 </script>
-{% if not static_mode %}<script src="{{ url_for('static', filename='timeline/timeline.js') }}"></script>{% endif %}
+{% if not static_mode %}<script src="{{ url_for('static', filename='board/board.js') }}"></script>
+<script src="{{ url_for('static', filename='timeline/timeline.js') }}"></script>{% endif %}
 </body>
 </html>

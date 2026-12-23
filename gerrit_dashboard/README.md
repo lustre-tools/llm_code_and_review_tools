@@ -44,9 +44,18 @@ It runs when you press Refresh, and when you open the page if the board's
 data is older than five minutes (`GD_REFRESH_ON_OPEN_SECONDS`; the
 Timeline part then runs at most once a minute). It fetches in full only
 the changes that moved, so a refresh with nothing new is a handful of
-list queries. There is no timed auto-refresh by default. Refreshes of a
-board are serialised and rate-capped, so holding the button down cannot
-amplify into Gerrit load.
+list queries. There is no timed auto-refresh by default; coming back to the
+page's browser tab counts as opening it, and the Refresh button turns into
+"Out of date · refresh" when the data is older than 15 minutes. Refreshes
+of a board are serialised and rate-capped, so holding the button down
+cannot amplify into Gerrit load.
+
+New data updates the page in place, never reloading it: the page sends
+the fingerprints of the rows, groups and sections it shows, and the server
+answers with only the ones that changed (`board_diff.py`). Open rows,
+the scroll position, the tab and the filters stay; rows that are new or
+changed get a short highlight. Ages ("3h") are drawn by the browser and
+are not part of a fingerprint.
 
 Other commands:
 

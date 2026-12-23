@@ -236,5 +236,13 @@
 .tl-hday { position: sticky; top: 0; z-index: 2; padding: var(--tlc-space-1) var(--tlc-space-3); font-weight: 700;
   font-size: var(--tlc-text-sm); color: var(--tlc-text-2); background: var(--tlc-surface-2); border-bottom: 1px solid var(--tlc-border); }
 
-/* the header's offer to show new data without reloading under a reader */
-.gd-reload { margin-right: var(--tlc-space-2); }
+
+/* a row or card that a refresh brought (new or changed): a short highlight */
+@keyframes gd-flash { from { background-color: var(--tlc-accent-wash); box-shadow: inset 4px 0 0 var(--tlc-accent-solid); }
+                      to   { background-color: var(--tlc-surface); box-shadow: inset 0 0 0 transparent; } }
+@keyframes gd-pulse { 0% { transform: scale(1); } 30% { transform: scale(1.35); } 100% { transform: scale(1); } }
+.gd-flash { animation: gd-flash 2.4s ease-out; }
+.tcount.gd-flash { animation: gd-pulse .9s ease-out; }
+@media (prefers-reduced-motion: reduce) { .gd-flash { animation: none; } }
+/* the one Refresh button, when the data is getting old */
+#gd-refresh.gd-stale { color: var(--tlc-warn-text); border-color: var(--tlc-warn-border); background: var(--tlc-warn-wash); }

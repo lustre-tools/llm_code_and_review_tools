@@ -26,12 +26,20 @@
     if (s < 86400) return Math.floor(s / 3600) + "h ago";
     return Math.floor(s / 86400) + "d ago";
   }
+  // the board's compact age ("45m", "3h", "2d"), as the server drew it
+  function age(epoch) {
+    var s = Math.max(0, Math.floor(Date.now() / 1000 - epoch));
+    if (s < 3600) return Math.floor(s / 60) + "m";
+    if (s < 86400) return Math.floor(s / 3600) + "h";
+    return Math.floor(s / 86400) + "d";
+  }
   function text(epoch, rel) { return local(epoch) + (rel ? " · " + ago(epoch) : ""); }
   function render(root) {
     (root || document).querySelectorAll("[data-gd-epoch]").forEach(function (el) {
       var epoch = parseFloat(el.dataset.gdEpoch);
       if (!epoch) return;
-      el.textContent = "gdRelOnly" in el.dataset ? ago(epoch)
+      el.textContent = "gdAge" in el.dataset ? age(epoch)
+        : "gdRelOnly" in el.dataset ? ago(epoch)
         : (el.dataset.gdPrefix || "") + text(epoch, "gdRel" in el.dataset);
       el.title = new Date(epoch * 1000).toISOString().replace("T", " ").slice(0, 19) + " UTC";
     });

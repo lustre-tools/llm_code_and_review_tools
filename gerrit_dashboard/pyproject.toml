@@ -30,7 +30,7 @@ include = ["gerrit_dashboard*"]
 
 [tool.setuptools.package-data]
 gerrit_dashboard = ["templates/*.html", "templates/classic/*.html", "static/tlc/*/*", "static/tlc/*.md",
-                    "static/timeline/*"]
+                    "static/timeline/*", "static/board/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
