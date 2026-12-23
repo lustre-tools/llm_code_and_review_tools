@@ -44,6 +44,9 @@ jobs:
       - name: Prepare versions and changelogs
         id: prepare
         run: |
+          # The request tag's message names the version steps: fetch the
+          # annotated tag itself, whatever checkout made of it.
+          git fetch -q --no-tags --force origin "+refs/tags/$GITHUB_REF_NAME:refs/tags/$GITHUB_REF_NAME"
           mkdir dist
           python scripts/release.py "${GITHUB_REF_NAME#release/}" --prepare > dist/notes.md
           git add -- */pyproject.toml */CHANGELOG.md
@@ -88,4 +91,5 @@ jobs:
           RELEASE_TREE: ${{ needs.build.outputs.tree }}
         run: |
           (cd dist && sha256sum --check SHA256SUMS)
+          git fetch -q --no-tags --force origin "+refs/tags/$GITHUB_REF_NAME:refs/tags/$GITHUB_REF_NAME"
           bash scripts/publish_release.sh

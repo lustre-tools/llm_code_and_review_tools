@@ -72,12 +72,15 @@ Details: [lreview/README.md](lreview/README.md).
 Each GitHub release ships **one wheel for the entire toolkit**. The
 wheel version matches the release tag. Each tool keeps its own
 `--version` and `CHANGELOG.md`, so a Jira fix leaves Gerrit's version
-unchanged. The release includes a `versions.json` inventory and SHA-256
-checksums.
+unchanged. In a git checkout every commit to a tool counts as a patch
+step (`gerrit-dashboard 0.7.5_g<sha>`); a release moves each changed tool
+one minor step (`0.8.0`). The release includes a `versions.json`
+inventory and SHA-256 checksums.
 
-Maintainers can preview a release with `make release-preview VERSION=1.0.0`.
-Pushing `release/1.0.0` at the tip of `main` starts the build and creates
-the final tag `v1.0.0` on the generated release commit.
+Maintainers release with `make release`: it previews `origin/main`, asks,
+and pushes the request tag `release/X.Y.Z` that starts the build and
+creates the final tag `vX.Y.Z` on the generated release commit. A major
+step happens only when they name it (`STEPS="lreview:major"`).
 The first release starts every tool at `0.7.0`, above the shared
 `0.6.x` builds. Subsequent releases advance only the tools that changed.
 See [Releasing the tools](RELEASING.md) for setup and version rules.

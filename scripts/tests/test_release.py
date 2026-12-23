@@ -46,14 +46,15 @@ def repo(tmp_path, monkeypatch):
     return root
 
 
-def prepare(version):
+def prepare(version, *steps):
     return subprocess.check_output(
-        [sys.executable, release.__file__, version, "--prepare"], text=True
+        [sys.executable, release.__file__, version, "--prepare",
+         *(f"--step={step}" for step in steps)], text=True
     )
 
 
-def released(version="1.0.0"):
-    notes = prepare(version)
+def released(version="1.0.0", *steps):
+    notes = prepare(version, *steps)
     commit(f"Release v{version}")
     git("tag", "-a", f"v{version}", "-m", "released")
     return notes
@@ -87,7 +88,7 @@ def test_first_tag_sets_a_common_baseline_then_versions_diverge(repo):
         project.write_text(project.read_text().replace(original, "0.6.0"))
         commit(f"{name}: switch to shared version")
     Path("gerrit-cli/cli.py").write_text("new command")
-    commit("feat!: add a command during the shared version period")
+    commit("gerrit: add a command during the shared version period")
     notes = released()
     assert "switch to shared version" not in notes
     assert "add a command" in Path("gerrit-cli/CHANGELOG.md").read_text()
@@ -98,13 +99,13 @@ def test_first_tag_sets_a_common_baseline_then_versions_diverge(repo):
         assert "## 0.7.0 - " in path.with_name("CHANGELOG.md").read_text()
 
     Path("gerrit-cli/cli.py").write_text("fix")
-    commit("fix(gerrit): correct patch selection")
-    next_notes = released("1.0.1")
-    assert "gerrit-cli 0.7.1" in next_notes
+    commit("gerrit: correct patch selection")
+    next_notes = released("1.1.0")
+    assert "gerrit-cli 0.8.0" in next_notes
     assert "add a command" not in next_notes
     Path("gerrit-cli/cli.py").write_text("another fix")
-    commit("fix(gerrit): preserve ordering")
-    assert "gerrit-cli 0.7.2" in released("1.0.2")
+    commit("gerrit: preserve ordering")
+    assert "gerrit-cli 0.9.0" in released("1.2.0")
     assert git("diff", "--name-only", "v1.0.0", "HEAD", "--", "jira-tool") == ""
 
 
@@ -117,12 +118,12 @@ def test_first_tag_never_downgrades_a_newer_tool(repo):
 def test_only_changed_packages_move_and_notes_are_scoped(repo):
     released()
     Path("alpha/cli.py").write_text("new command")
-    commit("feat(alpha): add a command")
+    commit("alpha: add a command")
     Path("alpha/extra.py").write_text("other")
-    commit("fix: handle an empty input")
+    commit("alpha: handle an empty input")
     Path("README.md").write_text("docs")
     commit("update top-level docs")
-    notes = released("1.0.1")
+    notes = released("1.1.0")
     assert "alpha 0.8.0" in notes and "beta" not in notes
     assert "add a command" in notes and "empty input" in notes
     assert "top-level docs" not in notes
@@ -132,14 +133,13 @@ def test_only_changed_packages_move_and_notes_are_scoped(repo):
     Path("beta/cli.py").write_text("different")
     commit("tools: retire obsolete code")
     Path("beta/new.py").write_text("change")
-    commit("refactor: new output\n\nBREAKING CHANGE: remove field")
+    commit("beta: new output")
     package("gamma", "0.1.0")
     commit("new package")
-    notes = released("1.1.0")
-    assert "alpha 0.8.1" in notes and "beta 1.0.0" in notes and "gamma 0.1.0" in notes
+    notes = released("2.0.0", "beta:major")
+    assert "alpha 0.9.0" in notes and "beta 1.0.0" in notes and "gamma 0.1.0" in notes
     assert "add a command" not in notes
-    assert "remove field" not in Path("alpha/CHANGELOG.md").read_text()
-    assert "remove field" in Path("beta/CHANGELOG.md").read_text()
+    assert "new output" in Path("beta/CHANGELOG.md").read_text()
     assert "new output" not in Path("alpha/CHANGELOG.md").read_text()
     assert Path("alpha/CHANGELOG.md").read_text().count("## 0.8.0 - ") == 1
 
@@ -147,7 +147,7 @@ def test_only_changed_packages_move_and_notes_are_scoped(repo):
 def test_empty_release_and_reverted_changes_are_refused(repo):
     released()
     Path("alpha/cli.py").write_text("temporary")
-    commit("feat!: temporary")
+    commit("alpha: temporary")
     Path("alpha/cli.py").write_text("initial")
     Path("beta/CHANGELOG.md").write_text("Typo")
     commit("undo change and fix changelog")
@@ -191,16 +191,81 @@ def test_preview_ignores_local_edits_and_prepare_leaves_them_alone(repo):
     assert log.read_text() == "untracked draft"
 
 
-def test_bang_header_and_real_merge(repo):
+def test_real_merge_is_left_out(repo):
     released()
     git("switch", "-qc", "feature")
     Path("alpha/cli.py").write_text("different")
-    commit("feat(api)!: rename a command")
+    commit("alpha: rename a command")
     git("switch", "-q", "main")
     git("merge", "--no-ff", "-qm", "Merge feature", "feature")
-    notes = released("2.0.0")
-    assert "alpha 1.0.0" in notes and "**Breaking change**" in notes
+    notes = released("2.0.0", "alpha:major")
+    assert "alpha 1.0.0" in notes and "rename a command" in notes
     assert "Merge feature" not in notes
+
+
+def test_entries_link_the_pull_request_that_merged_them(repo):
+    released()
+    git("switch", "-qc", "topic")
+    Path("alpha/cli.py").write_text("one")
+    commit("alpha: first step")
+    Path("alpha/cli.py").write_text("two")
+    commit("alpha: second step")
+    git("switch", "-q", "main")
+    git("merge", "--no-ff", "-qm", "Merge pull request #12 from someone/topic", "topic")
+    Path("alpha/extra.py").write_text("squashed")
+    commit("alpha: squashed change (#13)")
+    Path("alpha/direct.py").write_text("direct")
+    commit("alpha: pushed to main")
+    notes = release.plan("1.1.0")[1]
+    pull = release.REPOSITORY + "/pull/"
+    assert f"- alpha: first step ([#12]({pull}12))" in notes
+    assert f"- alpha: second step ([#12]({pull}12))" in notes
+    assert f"- alpha: squashed change ([#13]({pull}13))" in notes
+    direct = git("rev-parse", "--short=12", "HEAD")
+    assert f"- alpha: pushed to main ({direct})" in notes
+
+
+@pytest.mark.parametrize("subject, written", [
+    ("fix(gerrit-dashboard): derive again", "gerrit-dashboard: derive again"),
+    ("feat(gerrit)!: drop a flag", "gerrit: drop a flag"),
+    ("docs: consolidate the files", "consolidate the files"),
+    ("lreview backport: ask GERRIT_URL too", "lreview backport: ask GERRIT_URL too"),
+    ("jira: handle an empty result", "jira: handle an empty result"),
+    ("fixes: a tool named fixes", "fixes: a tool named fixes"),
+])
+def test_type_prefixes_are_left_out_of_the_changelog(subject, written):
+    assert release.entry(f"{subject}\n\nbody") == written
+
+
+def test_request_tag_names_the_steps(repo):
+    released()
+    Path("alpha/cli.py").write_text("new command")
+    Path("beta/cli.py").write_text("fix")
+    commit("alpha: add a command; beta: fix it")
+    git("tag", "-a", "release/2.0.0", "-m", "Release 2.0.0\n\nalpha: major\n")
+    # An explicit --step replaces what the tag says.
+    assert "alpha 0.8.0" in release.plan("2.0.0", {})[1]
+    notes = released("2.0.0")
+    assert "alpha 1.0.0" in notes and "beta 0.8.0" in notes
+
+
+def test_request_tag_must_be_annotated_and_name_changed_packages(repo):
+    released()
+    Path("alpha/cli.py").write_text("change")
+    commit("alpha: change")
+    git("tag", "release/1.1.0")
+    with pytest.raises(ValueError, match="annotated"):
+        release.plan("1.1.0")
+    with pytest.raises(ValueError, match="no changes to release in beta"):
+        release.plan("1.1.0", {"beta": release.MAJOR})
+    with pytest.raises(ValueError, match="no changes to release in alpah"):
+        release.plan("1.1.0", {"alpah": release.MAJOR})
+
+
+def test_step_lines():
+    assert release.parse_steps("Release 2.0.0\n\nlreview:MAJOR\njira-tool: major\n"
+                               "gerrit-cli: minor\nnot a step: major") == {
+        "lreview": 3, "jira-tool": 3}
 
 
 def test_wheel_keeps_external_requirements_and_makes_drgn_optional():
@@ -315,3 +380,55 @@ def test_publish_resumes_after_upload_failure_without_moving_tags(publication, m
     subprocess.run(publish, check=True)
     monkeypatch.setenv("RELEASE_TREE", "different")
     assert subprocess.run(publish).returncode != 0
+
+
+def test_next_version_takes_the_biggest_step(repo):
+    released()
+    assert release.next_version({}) == "1.1.0"
+    assert release.next_version({"beta": release.MAJOR}) == "2.0.0"
+
+
+@pytest.fixture
+def requester(repo, tmp_path):
+    scripts = Path(release.__file__).parent
+    Path("scripts").mkdir()
+    for name in ("release.py", "request_release.sh"):
+        (Path("scripts") / name).write_text((scripts / name).read_text())
+    commit("release automation")
+    released()
+    Path("alpha/cli.py").write_text("new command")
+    commit("alpha: add a command")
+    remote = tmp_path / "origin.git"
+    git("clone", "--bare", "-q", ".", remote)
+    git("remote", "add", "origin", remote)
+    git("switch", "-qc", "elsewhere")
+    Path("alpha/cli.py").write_text("local edit")
+
+    def run(answer, **env):
+        return subprocess.run(
+            ["bash", "scripts/request_release.sh"], input=answer, text=True,
+            capture_output=True, env={**os.environ, "PYTHON": sys.executable, **env})
+    return run, remote
+
+
+def test_request_release_pushes_an_annotated_tag(requester):
+    run, remote = requester
+    result = run("y\n", STEPS="alpha:major")
+    assert result.returncode == 0, result.stderr
+    assert "alpha 1.0.0" in result.stdout
+    assert git("--git-dir", remote, "cat-file", "-t", "release/2.0.0") == "tag"
+    message = git("--git-dir", remote, "for-each-ref", "--format=%(contents)",
+                  "refs/tags/release/2.0.0")
+    assert release.parse_steps(message) == {"alpha": release.MAJOR}
+    # The checkout is left as it was.
+    assert git("branch", "--show-current") == "elsewhere"
+    assert Path("alpha/cli.py").read_text() == "local edit"
+    assert len(git("worktree", "list").splitlines()) == 1
+
+
+def test_request_release_pushes_nothing_unless_confirmed(requester):
+    run, remote = requester
+    result = run("n\n")
+    assert result.returncode != 0 and "alpha 0.8.0" in result.stdout
+    assert git("--git-dir", remote, "tag", "--list", "release/1.1.0") == ""
+    assert git("tag", "--list", "release/*") == ""

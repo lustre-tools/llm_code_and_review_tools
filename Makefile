@@ -5,13 +5,16 @@
 #   make configure - Set up the credentials the tools need
 #   make status    - Show which tools have credentials configured
 #   make uninstall - Uninstall all tools
+#   make release   - Preview origin/main, confirm, push the request tag
+#                    (STEPS="pkg:major", VERSION=X.Y.Z optional)
 #   make release-preview - Show package versions and notes for VERSION=X.Y.Z
+#                          (STEPS="pkg:major pkg2:major"; the rest: minor)
 #   make test      - Run the installer tests
 #   make unit-test - Run every tool's offline test suite
 #   make help      - Show this help
 #
 
-.PHONY: install configure status uninstall release-preview test unit-test help
+.PHONY: install configure status uninstall release release-preview test unit-test help
 
 help:
 	@echo "LLM Code and Review Tools"
@@ -21,6 +24,7 @@ help:
 	@echo "  make configure  Set up the credentials the tools need"
 	@echo "  make status     Show which tools have credentials configured"
 	@echo "  make uninstall  Uninstall all tools"
+	@echo "  make release [STEPS=\"pkg:major\"]     Preview origin/main and push its request tag"
 	@echo "  make release-preview VERSION=X.Y.Z   Preview the release of HEAD"
 	@echo "  make test       Run the installer tests"
 	@echo "  make unit-test  Run every tool's offline test suite"
@@ -39,8 +43,11 @@ status:
 uninstall:
 	@./install.sh --uninstall
 
+release:
+	@PYTHON="$(PYTHON)" STEPS="$(STEPS)" VERSION="$(VERSION)" scripts/request_release.sh
+
 release-preview:
-	@$(PYTHON) scripts/release.py "$(VERSION)"
+	@$(PYTHON) scripts/release.py "$(VERSION)" $(foreach s,$(STEPS),--step=$(s))
 
 test:
 	@./test_install.sh

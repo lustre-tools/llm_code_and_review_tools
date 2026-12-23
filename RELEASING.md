@@ -20,23 +20,34 @@ on the original commit.
 
 ## Request a release
 
-After merging the changes, use a full checkout with Python 3.11 or later.
-For the first release run
+After merging the changes, from any checkout with Python 3.11 or later:
 
 ```bash
-git switch main
-git fetch origin --tags
-git merge --ff-only origin/main
-make release-preview VERSION=1.0.0
-git tag -a release/1.0.0 -m "Release 1.0.0" origin/main
-git push origin refs/tags/release/1.0.0
+make release                          # every changed tool: one minor step
+make release STEPS="lreview:major"    # lreview: major, the rest: minor
 ```
 
-The preview reads committed changes at HEAD. Check that HEAD matches
-`origin/main` before relying on it. For subsequent releases choose a
-higher bundle number in `X.Y.Z` form with no leading zeros. For example,
-`release/1.0.1` may contain `jira-tool 0.7.1`, `gerrit-cli 0.8.0` and
-`lreview 0.7.0`. Use the package version for compatibility checks.
+It fetches, previews the release of `origin/main` in a scratch worktree
+(your checkout and branch are not touched), asks, then pushes the
+annotated request tag `release/X.Y.Z` with the major steps in its
+message. The bundle version is the latest `vX.Y.Z` moved one minor step,
+or one major step if a tool takes one (`VERSION=X.Y.Z` to choose
+another). Answer no, change `STEPS`, and run it again until the preview
+is right.
+
+By hand, the same is:
+
+```bash
+make release-preview VERSION=2.0.0 STEPS="lreview:major"   # previews HEAD
+git tag -a release/2.0.0 -m "Release 2.0.0
+
+lreview: major" origin/main
+git push origin refs/tags/release/2.0.0
+```
+
+A bundle version such as `0.8.0` may contain `jira-tool 0.8.0`,
+`gerrit-cli 0.8.0` and `lreview 0.7.0` (unchanged). Use the package
+version for compatibility checks.
 
 ## Package versions and changelogs
 
@@ -62,29 +73,44 @@ files and skips the generated `CHANGELOG.md`. A change confined to
 interface may also require adapting callers and updating their dependency
 constraints. Review these together before tagging.
 
-Write commit subjects for users. The [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/)
-markers determine the [SemVer](https://semver.org/) increment. The highest
-impact wins for each package. File paths decide which packages a commit
-affects, even when the subject has a scope.
+Write commit subjects for users and name the tool, as in
+`jira: handle an empty search result`; no Conventional Commits prefixes
+and no version markers in commits. Each subject goes into the changelog
+of the packages whose files the commit touches, whatever the subject
+names. The entry links the pull request whose merge brought the
+commit in (or a squash subject's `(#N)`); a commit pushed straight to
+`main` shows its hash.
 
-| Commit example | From 1.2.3 |
-| --- | --- |
-| `fix(jira): handle an empty search result` | 1.2.4 |
-| `feat(gerrit): add a filter for reviewers` | 1.3.0 |
-| `feat(cli)!: remove a command` or a `BREAKING CHANGE:` footer | 2.0.0 |
-| `jira: improve error messages` or other unmarked commits | 1.2.4 |
+Versions follow [SemVer](https://semver.org/) numbers and need no
+markers:
 
-Use the markers on commits that land, including squash subjects. Merge
+* **Patch, per commit.** In a git checkout every commit to a package's
+  directory since its release is one patch step: `--version` shows
+  `0.7.5_g<sha>` for the 5th, telemetry `0.7.5` (commits on `origin/main`
+  only). The generated `CHANGELOG.md` does not count. Nothing is written
+  to `pyproject.toml` between releases.
+* **Minor, per release.** A release takes every changed package one
+  minor step, `0.7.5` to `0.8.0`. Released versions end in `.0`.
+* **Major, when the maintainer says so**, in the request tag's message,
+  one line each:
+
+```
+Release 2.0.0
+
+lreview: major
+```
+
+A name that is not a package changed since the previous release stops
+the release. The tag must be annotated (`git tag -a`).
+
+Merge
 commits are omitted from the notes. When the net diff of a package is
 empty, its version and changelog stay unchanged. A release with no package
 changes stops before publication. Leave version lines and changelogs
 alone in ordinary PRs.
 
-Before the first release the shared CLI helpers still display legacy
-Git build numbers. Starting with the first tag, `--version`, `describe`
-where available, and telemetry report the corresponding package version,
-including `0.x` releases.
-Use `git rev-parse HEAD` to identify a development checkout precisely.
+A wheel reports its packages' release versions. A checkout reports the
+release plus its commits as above, `--version` with the commit it runs.
 
 ## What the workflow publishes
 
