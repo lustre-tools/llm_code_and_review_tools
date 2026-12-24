@@ -458,7 +458,7 @@ Argument(name="--thread", description="Only the thread holding this comment id (
                 usage="gc reviewer-candidates [URL] [--path P ...] [--repo DIR] [--ref REF] [--months N] [--widen-to N] [--email-domain D ...] [--fixes] [--load] [--asked FILE] [--compact] [--table] [--summary]",
                 arguments=[
                     Argument(name="url", description="Gerrit change URL, number or Change-Id (optional with --path)"),
-                    Argument(name="--path", description="File or directory instead of the change's files (repeatable)"),
+                    Argument(name="--path", description="File or directory instead of the change's files (repeatable). A merge change with no files of its own uses the files it differs in from each parent (paths_from: merge parents)"),
                     Argument(name="--repo", description="lustre-release checkout to read history from", default="."),
                     Argument(name="--ref", description="History to read", default="HEAD"),
                     Argument(name="--months", description="Window in months", type="integer", default=12),

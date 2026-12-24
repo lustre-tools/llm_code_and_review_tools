@@ -363,20 +363,45 @@ def rank_candidates(commits, exclude=(), on_change=None, fixes=(),
     return sorted(candidates, key=order), sorted(excluded, key=order)
 
 
+def _touched(files):
+    """The paths in one of Gerrit's file maps, a rename's old path too."""
+    found = []
+    for path, info in (files or {}).items():
+        if path.startswith("/"):  # /COMMIT_MSG, /MERGE_LIST
+            continue
+        found.append(path)
+        old = (info or {}).get("old_path")
+        if old:
+            found.append(old)
+    return list(dict.fromkeys(found))
+
+
+def merge_files(client, change_number, revision):
+    """The files a merge differs in from any of its parents.  Gerrit lists
+    a merge's files against the automatic merge, so a merge without
+    conflicts lists none; this asks for each parent instead."""
+    parents = (revision.get("commit") or {}).get("parents") or []
+    if len(parents) < 2:
+        return []
+    found = []
+    for number in range(1, len(parents) + 1):
+        found += _touched(client.rest.get(
+            f"/changes/{change_number}/revisions/current/files"
+            f"?parent={number}"))
+    return list(dict.fromkeys(found))
+
+
 def change_context(client, change_number):
     """(files, exclude, on_change, summary, message) from the change on
     Gerrit; message is the current revision's commit message."""
     change = client.get_change(change_number, options=_CHANGE_OPTIONS)
     revision = (change.get("revisions") or {}).get(
         change.get("current_revision") or "") or {}
-    files = []
-    for path, info in (revision.get("files") or {}).items():
-        if path.startswith("/"):  # /COMMIT_MSG, /MERGE_LIST
-            continue
-        files.append(path)
-        old = (info or {}).get("old_path")
-        if old and old not in files:
-            files.append(old)
+    files = _touched(revision.get("files"))
+    from_parents = False
+    if not files:
+        files = merge_files(client, change_number, revision)
+        from_parents = bool(files)
     owner = change.get("owner") or {}
     author = commit_author(change)
     exclude = [(owner.get("name", ""), owner.get("email", ""), "owner")]
@@ -398,6 +423,8 @@ def change_context(client, change_number):
         "owner": {"name": owner.get("name", ""), "email": owner.get("email", "")},
         "commit_author": author,
     }
+    if from_parents:
+        summary["paths_from"] = "merge parents"
     message = (revision.get("commit") or {}).get("message") or ""
     return files, exclude, on_change, summary, message
 
@@ -791,7 +818,8 @@ def cmd_reviewer_candidates(args):
             if not paths:
                 paths = files
         if not paths:
-            raise ValueError("The change touches no files")
+            raise ValueError("The change touches no files; name some "
+                             "with --path")
 
         load = getattr(args, "load", False)
         asked_path = getattr(args, "asked", None)

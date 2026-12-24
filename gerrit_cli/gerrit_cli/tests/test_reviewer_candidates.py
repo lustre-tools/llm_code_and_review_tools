@@ -166,8 +166,8 @@ class FakeClient:
         }
 
 
-def _run(monkeypatch, capsys, repo, **overrides):
-    client = FakeClient()
+def _run(monkeypatch, capsys, repo, client=None, **overrides):
+    client = client or FakeClient()
     monkeypatch.setattr(cli, "GerritCommentsClient", lambda *a, **k: client)
     monkeypatch.setattr(cli.GerritCommentsClient, "parse_gerrit_url",
                         FakeClient.parse_gerrit_url, raising=False)
@@ -200,6 +200,48 @@ def test_change_files_come_from_gerrit_and_the_author_is_left_out(
     assert roles["Neil Brown"] is None
     reasons = {e["name"]: e["reason"] for e in data["excluded"]}
     assert reasons["Marc Vef"] == "commit_author"
+
+
+class MergeClient(FakeClient):
+    """A clean merge: Gerrit lists no files of its own for it."""
+
+    def __init__(self, parents=2):
+        self.parents = parents
+        self.rest = SimpleNamespace(get=self.files)
+
+    def get_change(self, change_number, options=None):
+        change = super().get_change(change_number, options)
+        revision = change["revisions"]["abc"]
+        revision["files"] = {"/COMMIT_MSG": {}, "/MERGE_LIST": {}}
+        revision["commit"]["parents"] = [{"commit": "p"}] * self.parents
+        return change
+
+    @staticmethod
+    def files(path):
+        return {
+            "/changes/69999/revisions/current/files?parent=1":
+                {"/COMMIT_MSG": {}, "lustre/llite/file.c": {}},
+            "/changes/69999/revisions/current/files?parent=2":
+                {"lustre/llite/namei2.c": {"old_path": "lustre/llite/namei.c"},
+                 "lustre/llite/file.c": {}},
+        }[path]
+
+
+def test_a_merge_takes_its_files_from_each_parent(monkeypatch, capsys, repo):
+    code, data = _run(monkeypatch, capsys, repo, client=MergeClient())
+    assert code == 0
+    assert data["paths"] == ["lustre/llite/file.c", "lustre/llite/namei2.c",
+                             "lustre/llite/namei.c"]
+    assert data["paths_from"] == "merge parents"
+    assert data["candidates"][0]["name"] == "Andreas Dilger"
+
+
+def test_an_ordinary_change_with_no_files_is_still_refused(
+    monkeypatch, capsys, repo,
+):
+    code, data = _run(monkeypatch, capsys, repo, client=MergeClient(parents=1))
+    assert code != 0
+    assert "--path" in json.dumps(data)
 
 
 def test_paths_without_a_change_brief_limit_and_exclude(monkeypatch, capsys, repo):

@@ -1001,6 +1001,9 @@ the files, matched as `get_maintainer.pl` does, with their `rank` among
 the listed candidates (or null); a listed candidate it names carries
 `maintainer`. The file is stale, so this is information only: it changes
 no ranking, eligibility or hold, and is `[]` when there is no file.
+Gerrit lists no files for a merge change without conflicts, so there the
+files it differs in from each parent are used and `paths_from` says
+`merge parents`; `--path` narrows them.
 
 ```bash
 gc reviewer-candidates 69833 --repo ~/lustre-release --ref upstream/master
