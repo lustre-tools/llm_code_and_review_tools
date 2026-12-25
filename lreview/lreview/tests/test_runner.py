@@ -2296,7 +2296,8 @@ usage() {
 }
 echo '{"type":"thread.started","thread_id":"thread-9"}'
 echo '{"type":"system","subtype":"init","session_id":"sess-9"}'
-lens=$(printf '%s\\n' "$prompt" | sed -n 's/^    Lens: //p')
+lens=$(printf '%s\\n' "$prompt" | sed -n 's/^    Lens\\(es\\)\\{0,1\\}: //p' |
+       sed 's/, /-/g')
 if [ -n "$lens" ]; then
     out=$(printf '%s\\n' "$prompt" | sed -n 's/^    Output directory: //p')
     if [ "$lens" = "$STUB_FAIL_LENS" ]; then echo "lens broke"; exit 1; fi
@@ -2310,6 +2311,7 @@ if [ -z "$resumed" ] && [ -z "$STUB_NO_PAUSE" ]; then
     case "$prompt" in *"WAITING FOR LENSES"*)
         mkdir -p review-context
         echo "foo(): fix" > review-context/CHANGES.md
+        [ -z "$STUB_PLAN" ] || echo "$STUB_PLAN" > review-context/PLAN.json
         echo "WAITING FOR LENSES"
         usage 500 50
         exit 0;;
@@ -2359,7 +2361,7 @@ class TestLreviewRunsTheLenses:
     def test_reviewer_stops_for_the_lenses_and_is_resumed(
             self, repo, tmp_path, stub, agent):
         result, wt = self._run(repo, tmp_path, agent=agent,
-                               lens_effort="medium")
+                               lens_effort="medium", lens_plan="all")
         assert result.status == STATUS_CLEAN, result.error
         assert set(self._seen(wt)) >= {f"LENS-{lens}.json"
                                        for lens in LENS_NAMES}
@@ -2394,19 +2396,40 @@ class TestLreviewRunsTheLenses:
     def test_a_failed_lens_does_not_stop_the_review(self, repo, tmp_path,
                                                     stub, monkeypatch):
         monkeypatch.setenv("STUB_FAIL_LENS", "data")
-        result, wt = self._run(repo, tmp_path)
+        result, wt = self._run(repo, tmp_path, lens_plan="all")
         assert result.status == STATUS_CLEAN, result.error
         assert "LENS-data.json" not in self._seen(wt)
         assert result.tokens == 550 + 4 * 110 + 1100
 
     def test_other_agents_get_the_lenses_first(self, repo, tmp_path, stub):
-        result, wt = self._run(repo, tmp_path, agent="gemini")
+        result, wt = self._run(repo, tmp_path, agent="gemini",
+                               lens_plan="all")
         assert result.status == STATUS_FAILED or result.log_path
         assert set(self._seen(wt)) == {f"LENS-{lens}.json"
                                        for lens in LENS_NAMES}
         assert not list((wt / "review-context").glob("saw-list-*"))
         runs = _invocations(stub)
         assert len(runs) == 6
+
+    def test_the_reviewers_plan_is_run(self, repo, tmp_path, stub,
+                                       monkeypatch):
+        monkeypatch.setenv("STUB_PLAN", json.dumps({"runs": [
+            {"lenses": ["semantics", "lifecycle"], "focus": ["foo() ok?"]},
+            {"lenses": ["build"]}]}))
+        result, wt = self._run(repo, tmp_path)
+        assert result.status == STATUS_CLEAN, result.error
+        assert set(self._seen(wt)) == {
+            "CHANGES.md", "PLAN.json", "LENS-lifecycle-semantics.json",
+            "LENS-build.json", "saw-list-lifecycle-semantics",
+            "saw-list-build"}
+        assert result.tokens == 550 + 2 * 110 + 1100
+
+    @pytest.mark.parametrize("agent", ["codex", "gemini"])
+    def test_a_small_change_without_a_plan_gets_one_lens_reviewer(
+            self, repo, tmp_path, stub, agent):
+        _, wt = self._run(repo, tmp_path, agent=agent)
+        assert [f for f in self._seen(wt) if f.startswith("LENS-")] == [
+            f"LENS-{'-'.join(LENS_NAMES)}.json"]
 
     def test_no_lenses_runs_the_reviewer_alone(self, repo, tmp_path, stub):
         sha = _git(repo, "rev-parse", "HEAD")

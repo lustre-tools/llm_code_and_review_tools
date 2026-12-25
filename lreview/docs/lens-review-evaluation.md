@@ -31,6 +31,11 @@ auggie, gemini and opencode it runs them before the reviewer starts,
 without the reviewer's list of changed functions. "Other agents" has
 what was measured on cursor and agy.
 
+Every figure here but those under "Planned lens reviewers" is for five
+lens reviewers on every change, which is now `--lens-plan all`. The
+default since 2026-12-25 is `--lens-plan auto`: the reviewer decides from
+the change how many lens reviewers carry the five lenses.
+
 ## Summary
 
 - **One run can find substantially more.** In a lens review, the reviewer
@@ -102,7 +107,8 @@ what was measured on cursor and agy.
 ## What a lens review does
 
 After TASK 1C, lreview's TASK 1D (`lreview/lenses.py`) has the reviewer
-start five subagents in one message, one per lens (`lreview/lens.md`):
+start its lens reviewers in one message: one per lens with `--lens-plan
+all`, or as many as it planned. The lenses (`lreview/lens.md`):
 
 - **concurrency**: every shared object touched, how existing code protects
   it, every new access holding the same protection; atomic context, lock
@@ -120,7 +126,7 @@ start five subagents in one message, one per lens (`lreview/lens.md`):
   compatibility, tests
 
 Each lens writes every candidate it cannot rule out to
-`review-context/LENS-<lens>.json` and does not verify; the reviewer
+`review-context/LENS-<lenses>.json` and does not verify; the reviewer
 verifies all of them in the protocol's own Task 2/3 and reports as usual.
 The lens text is generic: nothing in it names a benchmark bug.
 
@@ -351,6 +357,42 @@ strict verification, one run per variant; per-bug results in
   loop, the unused encryption index, the failure-domain race, the
   o2iblnd gap test) in every run.
 
+## Planned lens reviewers (`--lens-plan auto`)
+
+**The plan finds as many known bugs as five lens reviewers, for about 30%
+less on claude and 45% less on codex on a small change.** Measured
+2026-12-25 after a night in which 299 codex rounds on 118 patches took 44%
+of a codex week. 203 of the rounds had lenses, half of them on changes of
+under 65 lines. The five lens sessions were about three quarters of each
+round, and even on a change of up to 20 lines they cost 0.12% of a week,
+more than twice what the reviewer did (0.05%).
+
+Eleven cases of 11 to 345 lines, most of them picked because an ordinary
+review misses their bug and a lens review finds it. Sonnet, lenses at
+medium, two reviews a case with the plan (three for two of the cases) and
+one with five, the same lens text in both:
+
+| Changed lines | Cases | Lens reviewers planned | Cost a review, planned | Cost, five |
+|---|---|---|---|---|
+| 11 to 31 | 4 | 1, 1, 1, 2 | $0.43 | $0.68 |
+| 81 to 137 | 4 | 2 | $0.94 | $1.29 |
+| 166 to 345 | 3 | 2, 2 or 3, 3 | $1.18 | $1.56 |
+
+Of the 13 known bugs, judged with `--judge` and averaged over a case's
+reviews, the plan found 9.7 and five lens reviewers 10. That is no
+measurable difference: one review of one case moves either figure by up to
+1. The largest gap is not real: all three planned reviews and the one with
+five put the `relate-qmt-lvbo-free-wq-and` bug under "Pre-existing issues"
+in much the same words, and the judge counted only the last.
+
+On codex one 22-line case ran live: the reviewer wrote a plan of one lens
+reviewer with four questions, lreview ran it and resumed the reviewer, and
+the review found the known bug for 0.10% of a week, against 0.19% for the
+average change of its size with five.
+
+Not measured: changes of over 345 lines, where the plan should come out
+near five, and `--lens-plan one` on a large change.
+
 ## Pre-existing bugs
 
 Strict verification calls a real bug the change did not introduce
@@ -492,8 +534,9 @@ agy subagents take no effort of their own and only the tiers `inherit`,
 for codex (stop, run the lenses as agy runs, resume with
 `--conversation`) would give them any model and effort; not tried.
 
-**codex** has run live once (gpt-6.2-sol, lenses at medium): the reviewer
-stopped, the lenses ran on its list and it was resumed. **auggie, gemini
+**codex** has not been through the benchmark, but has run live several
+hundred times: the reviewer stops, the lenses run on its list and plan, and
+it is resumed ("Planned lens reviewers" has the cost). **auggie, gemini
 and opencode** have run only against stub binaries.
 
 ## Not tested

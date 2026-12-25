@@ -164,19 +164,28 @@ tmp.
 ## Lens reviews (the default)
 
 A full-mode review is a lens review unless you pass `--no-lenses`, on
-every agent but cursor. On claude the reviewer starts five subagents, one
-per class of bug (concurrency, lifecycle, data, semantics, build), and
-verifies everything they find. On the benchmark one lens review found more known bugs than
-three plain rounds together, at about 2x the cost of a plain round
+every agent but cursor. There are five lenses, one per class of bug
+(concurrency, lifecycle, data, semantics, build). The reviewer decides
+from the change how many lens reviewers carry them, from one with every
+lens for a small fix to five for a large change, gives each the questions
+to settle first, and verifies everything they find. On the benchmark one
+lens review with five of them found more known bugs than three plain
+rounds together, at about 2x the cost of a plain round
 with the default medium-effort lenses (`--lens-effort high` costs twice
 as much again and found no more; `lreview/docs/lens-review-evaluation.md`).
+
+Leave the plan to the reviewer. `--lens-plan all` forces the five and
+`--lens-plan one` a single lens reviewer; use them only when the user
+asks, or when you can say why the reviewer's plan was wrong.
 
 So every full round of the cycle above, the second opinion included,
 is a lens review; do not add `--lenses`. Pass `--no-lenses` only when
 the user asks for a plain review. Light rounds (`--mode light`) run
-without lenses. On codex and the other backends lreview runs the five
-lenses itself, so a second-opinion round takes about as long as a
-claude lens round, longer than it used to. A cursor round is an
+without lenses. On codex and the other backends lreview runs the
+lenses itself, as separate sessions that share no cache, so they cost
+more there than on claude. Reviews are the easy way to spend a week's
+allowance: before making many patches each go through several rounds on
+one backend, check its usage and multiply it out. A cursor round is an
 ordinary review unless you pass `--lenses`: on the bench, cursor lenses
 found no more than a second ordinary run, at 3.5x to 5x the cost.
 

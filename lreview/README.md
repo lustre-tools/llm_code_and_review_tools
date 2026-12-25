@@ -377,19 +377,48 @@ lreview run --repo lustre-release 64086                # full gate
 
 A single review finds a different handful of bugs each time it runs,
 but repeating it mostly re-finds the same ones. `--lenses` gets more out
-of one run: after categorising the change, the reviewer starts five
-subagents at once, one per class of bug (`lreview/lens.md`):
-concurrency, lifecycle, data, semantics and build. Each goes deep on its
-class across the whole change and writes every candidate it cannot rule
-out to `review-context/LENS-<lens>.json`; the reviewer then verifies
-every candidate in the protocol's own Task 2/3 and reports as usual.
+of one run. There are five lenses, one per class of bug
+(`lreview/lens.md`): concurrency, lifecycle, data, semantics and build.
+After categorising the change, the reviewer plans how many lens reviewers
+it needs and which lenses each carries, and starts them at once. Each
+goes deep on its lenses across the whole change and writes every
+candidate it cannot rule out to `review-context/LENS-<lenses>.json`; the
+reviewer then verifies every candidate in the protocol's own Task 2/3 and
+reports as usual.
+
+### How many lens reviewers (`--lens-plan`)
+
+| `--lens-plan` | Lens reviewers |
+|---|---|
+| `auto` (default) | the reviewer decides from the change: one with every lens that applies when the change sits in one place (most small fixes, and changes to tests), two or three for separate concerns, five for a rework across many files. Never none |
+| `one` | one, with every lens, whatever the change |
+| `all` | five, one lens each, whatever the change (what every version up to 0.7 did) |
+
+The reviewer decides because it has read the change and a line count
+says little: a ten-line change to a state machine can need two reviewers
+and a long rename one. It also gives each reviewer a focus, one to five
+questions about this change to settle first, and a lens reviewer reads no
+further than its lenses need. A `--since` review is planned by what
+changed since that commit. Set the default with `LREVIEW_LENS_PLAN` or
+`lens-plan` in the config file.
+
+On eleven benchmark cases of up to 345 lines the plan found as many known
+bugs as five lens reviewers, for about 30% less on claude; on codex a
+22-line change cost about half.
+
+The plan is printed as `LENS PLAN:` lines on claude and agy, and written
+to `review-context/PLAN.json` on codex and cursor, where lreview starts
+the reviewers from it. auggie, gemini and opencode run their lenses before
+the reviewer starts, so there `auto` goes by size: one lens reviewer up to
+100 changed lines, five above. codex and cursor fall back to the same rule
+when the reviewer leaves no usable plan.
 
 Lens reviews are the default in full mode for every agent but cursor.
 `--no-lenses`, `lenses = false` in the config file or
 `LREVIEW_LENSES=0` gives an ordinary review, and `--lenses` asks for a
 lens review on cursor. claude and agy start the lenses as subagents;
 codex, cursor, auggie, gemini and opencode have no subagent lreview can
-define, so lreview runs the five lenses itself (below).
+define, so lreview runs the lenses itself (below).
 
 How much they buy depends on the agent:
 
@@ -398,13 +427,14 @@ How much they buy depends on the agent:
 | claude | `lreview bench`, several case sets | more known bugs in one run than two or three ordinary runs, at about 2x the cost |
 | cursor (grok-4.6) | `lreview bench`, hard set, 2 reps | no gain detected with lenses on medium (3.5x the cost); 1.5 more known bugs a pass with lenses on high, within noise (5.2x). Off by default |
 | agy (neon 4) | one 16-line commit | 28 minutes at the defaults of the time; 11 minutes with `--effort medium --lens-model flash`, now the default |
-| codex | one live run | works; no bench |
+| codex | several hundred live runs; one bench case | works; no bench against an ordinary run |
 | auggie, gemini, opencode | stub tests only | not run live |
 
 ```bash
 lreview run 64086                               # claude: lenses, Sonnet, medium
 lreview run --no-lenses 64086                   # ordinary review, ~half the cost
-lreview run --lens-effort high 64086            # the full variant
+lreview run --lens-plan all 64086               # five lens reviewers, always
+lreview run --lens-effort high 64086            # lenses at high
 lreview run --lens-model opus 64086             # lenses on another model
 lreview run --agent codex 64086                 # codex: lreview runs the lenses
 lreview run --agent cursor --lenses 64086       # cursor: off unless asked
@@ -418,7 +448,9 @@ below and the lenses at medium (the default), a lens review found 84% and
 74% of the known bugs of 28 cases in two runs, against 57% for an ordinary
 run, at about 2x its cost ($1.02-1.08 against ~$0.50); lenses at high cost
 twice as much again
-and found no more. `docs/lens-review-evaluation.md` has the measurements and
+and found no more. Those figures are for five lens reviewers on every
+change (`--lens-plan all`). `docs/lens-review-evaluation.md` has the
+measurements, `auto` against `all` included, and
 `docs/lens-review-benchmark-results.md` the per-bug results.
 
 - `--mode full` only, and not for `--github` reviews. Without
@@ -431,8 +463,8 @@ and found no more. `docs/lens-review-evaluation.md` has the measurements and
   `--allow-tool` review adds it to the allowlist.
 - On agy, `lreview` writes `<worktree>/.agents/agents/lens.md` (with
   `lens.md`, the inlined commit diff, and a minimal coding toolset) and
-  TASK 1D instructs `agy` to launch the five lenses in parallel with
-  `invoke_subagent` (`TypeName: "lens"`) and wait for all five to report
+  TASK 1D instructs `agy` to launch the lens reviewers in parallel with
+  `invoke_subagent` (`TypeName: "lens"`) and wait for all of them to report
   back. `--lens-model` accepts agy's subagent tiers (`inherit`,
   `flash_lite`, `flash`, `pro`; default `flash`; `inherit` uses the
   review's model and effort); `--lens-effort` does not apply because
@@ -442,14 +474,17 @@ and found no more. `docs/lens-review-evaluation.md` has the measurements and
   commit took 28 minutes and 5.4M parent tokens. Note that `agy`'s
   `stream-json` `result.usage` reports parent tokens only (subagent token
   usage is not included in the stream total).
-- On codex, cursor, auggie, gemini and opencode, lreview runs the five
-  lenses itself: five headless runs of the same agent at once, in the
+- On codex, cursor, auggie, gemini and opencode, lreview runs the lens
+  reviewers itself: headless runs of the same agent at once, in the
   review's worktree, each given `lens.md`, the commit's diff (up to 60K
-  characters) and its lens, and each writing its
-  `review-context/LENS-<lens>.json`.
+  characters), its lenses and its focus, and each writing its
+  `review-context/LENS-<lenses>.json`. These runs do not share a cached
+  prompt: on codex, five of them were about 70% of the cost of
+  reviewing a change of up to 20 lines.
   - codex and cursor keep claude's order. TASK 1D has the reviewer write
-    its TASK 1C list to `review-context/CHANGES.md` and stop; lreview
-    runs the lenses with that list, then resumes the reviewer's session
+    its TASK 1C list to `review-context/CHANGES.md`, its plan to
+    `review-context/PLAN.json`, and stop; lreview runs the lens reviewers
+    from them, then resumes the reviewer's session
     (`codex exec resume`, cursor `--resume`) to settle what they found
     and go on with Task 2. A reviewer that does not stop has done an
     ordinary review, and that is what lreview reports.
@@ -460,13 +495,13 @@ and found no more. `docs/lens-review-evaluation.md` has the measurements and
   The lenses inherit the reviewer's model unless you set `--lens-model`.
   With `--agent codex`, lreview expands aliases for both model options.
   For example, `--model astra --lens-model sol` runs the reviewer on Astra
-  and the five lenses on Sol.
+  and the lenses on Sol.
 
   `--lens-effort` defaults to `medium` on codex and the agent's own
   effort elsewhere. The lenses get at most half the review's `--timeout`; one
   that fails or runs out of time leaves no file, and the reviewer goes
   on without it, and is not run again. The logs sit beside the
-  review's (`kreview-<change>-<run>.lens-<lens>.jsonl`, and
+  review's (`kreview-<change>-<run>.lens-<lenses>.jsonl`, and
   `.before-lenses.jsonl` for the reviewer's run up to TASK 1C). All of
   their tokens and cost count in the review's: in the run summary, in
   `.telemetry.json`, in `lreview stats` and in `bench report`, whose
@@ -476,11 +511,13 @@ and found no more. `docs/lens-review-evaluation.md` has the measurements and
   commit, reports what it cannot settle as a `(minor)` question, and also
   reports tests that can give a wrong result. Before this, it dropped
   much of what the lenses found; see the evaluation.
-- The lenses run for every change, however small.
+- Some lens reviewer runs for every change, however small: bugs in
+  changes of about 20 lines are among those an ordinary review misses.
 - The lens agent's prompt carries `lens.md` and the commit's diff (up
-  to 60K characters), so the five lenses share one cached prompt, and
-  the reviewer waits for them (`CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1`
-  makes each Agent call block; the five still run in parallel).
+  to 60K characters), so the lenses of a claude review share one cached
+  prompt, and the reviewer waits for them
+  (`CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1` makes each Agent call block;
+  they still run in parallel).
 - A real bug the change did not introduce is listed at the end of the
   review message under "Pre-existing issues (not introduced by this
   change)", not as an inline comment, and appended to
@@ -489,10 +526,12 @@ and found no more. `docs/lens-review-evaluation.md` has the measurements and
 - lreview puts TASK 1D, the lens step, into the preloaded
   review-core.md in front of Task 2 (into the first message without
   `--preload`); the prompts checkout is not changed.
-- An in-place review removes the `LENS-*.json` files it wrote, and
+- An in-place review removes the `LENS-*.json`, `CHANGES.md` and
+  `PLAN.json` files it wrote, and
   `review-context/` when that leaves it empty.
 - The results record the lens setup: `lenses` in `summary.json` and the
-  telemetry (`sonnet/medium`), and in `bench-run.json`.
+  telemetry (`sonnet/medium`, or `sonnet/medium/all` with a plan other
+  than `auto`), and in `bench-run.json`.
 
 ## Landing conflicts (`--conflicts`)
 
@@ -1198,7 +1237,8 @@ opencode's `--model` wants the `provider/model` form.
 | `--model NAME` | `$LREVIEW_MODEL`, else the backend's default (marked in `lreview models`); auggie, gemini and opencode use their CLI's own | Model for the review runs. See `lreview models`, `lreview models --agent agy`, `auggie model list --json` or `agent --list-models`. |
 | `--effort LEVEL` | `high` for claude, else the agent's own (or `$LREVIEW_EFFORT`) | Reasoning effort: low/medium/high/xhigh/max, plus `ultra` and `persistent` on supported codex models. Uses claude/agy (`--effort`), codex (`-c model_reasoning_effort=...`) or auggie (`--thinking`); ignored for gemini/opencode/cursor (a cursor model slug carries its effort). Known model ladders are checked before the run; agy and Auggie validate per-model effort support |
 | `--conflicts` / `--no-conflicts` | on (`$LREVIEW_CONFLICTS=0` for off) | Beside each Gerrit review, `gerrit conflicts` on the change and a "Landing conflicts" report in the message; see "Landing conflicts" |
-| `--lenses` / `--no-lenses` | on in full mode, off for light and `--github` (`$LREVIEW_LENSES=0` for off) | Five lenses feed the reviewer: subagents on claude and agy, run by lreview for the other agents; see "Lens reviews" |
+| `--lenses` / `--no-lenses` | on in full mode, off for light and `--github` (`$LREVIEW_LENSES=0` for off) | Lenses feed the reviewer: subagents on claude and agy, run by lreview for the other agents; see "Lens reviews" |
+| `--lens-plan PLAN` | `auto` (or `$LREVIEW_LENS_PLAN`) | How many lens reviewers: `auto` (the reviewer decides from the change), `one` or `all` (five); see "Lens reviews" |
 | `--lens-model M` | the review's model | Model for the lenses |
 | `--lens-effort LEVEL` | `medium` on claude and codex, else the agent's own | Effort for the lenses (not agy) |
 | `--chat` | off | Go on in the review's conversation when it ends (claude; see "chat") |

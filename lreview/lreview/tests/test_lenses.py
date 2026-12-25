@@ -6,8 +6,10 @@ from pathlib import Path
 import pytest
 
 from lreview.lenses import (LENS_REVIEW_TOOLS, LENS_AGENT, LENS_PROMPT_PATH,
-                            LENSES, TASK_2_HEADING, agents_json, lens_files,
-                            task_text, with_task)
+                            LENSES, SMALL_CHANGE, TASK_2_HEADING, LensRun,
+                            agents_json, external_lens_prompt, lens_files,
+                            lens_runs, read_plan, runs_by_size, task_text,
+                            with_task)
 from lreview.runner import (BatchConfig, _remove_artifacts, build_agent_cmd,
                             lens_label, preload_file, review_prompt)
 
@@ -46,9 +48,11 @@ class TestLensPrompt:
         assert "<output directory>/LENS-<lens>.json" in text
 
     def test_task_names_every_lens_and_the_paths(self, tmp_path):
-        text = task_text(tmp_path / "p")
+        text = task_text(tmp_path / "p", plan="all")
         assert text.startswith("### TASK 1D")
         assert "launch five specialist subagents" in text
+        assert "    Lens: <lens>\n" in text
+        assert "LENS PLAN" not in text
         assert len(LENSES) == 5
         for lens in LENSES:
             assert f"`{lens}`" in text
@@ -353,9 +357,114 @@ class TestCli:
         assert "run by lreview" not in lens_label_args(self._args())
         assert lens_label_args(self._args(
             "--agent", "codex", "--model", "gpt-5.5")) == (
-                "gpt-5.5, medium, run by lreview")
-        assert "default effort, run by lreview" in lens_label_args(
+                "gpt-5.5, medium, plan auto, run by lreview")
+        assert "default effort, plan auto, run by lreview" in lens_label_args(
             self._args("--agent", "cursor"))
+
+
+def _diff(changed: int) -> str:
+    return ("commit abc\n\n    subject\n\n--- a/x.c\n+++ b/x.c\n@@ -1 +1 @@\n"
+            + "+new\n" * (changed // 2) + "-old\n" * (changed - changed // 2)
+            + " context\n" * 500)
+
+
+class TestPlan:
+    """--lens-plan: how many reviewers carry the lenses."""
+
+    def test_auto_asks_the_reviewer_for_a_plan(self, tmp_path):
+        for agent in ("claude", "agy"):
+            text = task_text(tmp_path, agent=agent)
+            assert "launch the planned specialist subagents" in text
+            assert "LENS PLAN: <its lenses>" in text
+            assert "    Focus: <its questions>\n" in text
+            assert "however small" not in text
+            for lens in LENSES:
+                assert f"`{lens}`" in text
+        text = task_text(tmp_path, agent="codex")
+        assert "./review-context/PLAN.json" in text
+        assert "launch" not in text
+
+    def test_one_and_all_leave_no_choice(self, tmp_path):
+        for agent in ("claude", "agy", "codex"):
+            for plan, count in (("one", "one"), ("all", "five")):
+                text = task_text(tmp_path, agent=agent, plan=plan)
+                assert f"{count} specialist" in text
+                assert "PLAN" not in text and "one to five" not in text
+
+    def test_size_decides_without_a_reviewers_plan(self):
+        one, five = [LensRun(LENSES)], [LensRun((l,)) for l in LENSES]
+        assert runs_by_size("auto", _diff(SMALL_CHANGE)) == one
+        assert runs_by_size("auto", _diff(SMALL_CHANGE + 1)) == five
+        assert runs_by_size("auto", None) == five
+        assert runs_by_size("one", _diff(5000)) == one
+        assert runs_by_size("all", _diff(1)) == five
+
+    def _plan(self, tmp_path, text):
+        ctx = tmp_path / "review-context"
+        ctx.mkdir(exist_ok=True)
+        (ctx / "PLAN.json").write_text(
+            text if isinstance(text, str) else json.dumps(text))
+        return read_plan(tmp_path)
+
+    def test_reads_the_reviewers_plan(self, tmp_path):
+        assert self._plan(tmp_path, {"runs": [
+            {"lenses": ["lifecycle", "concurrency"], "focus": ["a?", "b?"],
+             "why": "w"},
+            {"lenses": ["semantics"], "focus": "c?"}]}) == [
+                LensRun(("concurrency", "lifecycle"), ("a?", "b?")),
+                LensRun(("semantics",), ("c?",))]
+
+    def test_plan_keeps_known_lenses_once(self, tmp_path):
+        assert self._plan(tmp_path, {"runs": [
+            {"lenses": ["Data", "style"]}, {"lenses": ["data", "build"]},
+            {"lenses": ["style"]}, {"lenses": ["data"]}]}) == [
+                LensRun(("data",)), LensRun(("build",))]
+
+    @pytest.mark.parametrize("text", [
+        "not json", "[]", "{}", '{"runs": []}', '{"runs": [{"lenses": 3}]}',
+        '{"runs": ["data"]}', '{"runs": [{"lenses": ["style"]}]}'])
+    def test_an_unusable_plan_is_none(self, tmp_path, text):
+        assert self._plan(tmp_path, text) is None
+
+    def test_no_plan_is_none(self, tmp_path):
+        assert read_plan(tmp_path) is None
+
+    def test_a_reviewer_with_several_lenses(self, tmp_path):
+        text = external_lens_prompt(
+            LensRun(("data", "build"), ("does foo() free it?",)),
+            tmp_path / "p", tmp_path / "wt", None, "foo(): fix\n")
+        assert ("    Lenses: data, build\n    Focus:\n"
+                "      - does foo() free it?\n    Prompt directory") in text
+
+    def test_files_of_combined_lenses(self, tmp_path):
+        ctx = tmp_path / "review-context"
+        ctx.mkdir()
+        for name in ("LENS-data-build.json", "LENS-semantics.json",
+                     "PLAN.json", "CHANGES.md", "other.json"):
+            (ctx / name).write_text("{}")
+        assert lens_runs(tmp_path) == ["data-build", "semantics"]
+        assert len(lens_files(tmp_path)) == 4
+        _remove_artifacts(tmp_path)
+        assert [f.name for f in ctx.iterdir()] == ["other.json"]
+
+    def test_option(self, tmp_path, monkeypatch):
+        from lreview.cli import build_parser, check_lenses
+        monkeypatch.setenv("LREVIEW_CONFIG", str(tmp_path / "none.toml"))
+        monkeypatch.delenv("LREVIEW_LENS_PLAN", raising=False)
+        args = build_parser().parse_args(["run", "1"])
+        assert args.lens_plan == "auto" and check_lenses(args)
+        args = build_parser().parse_args(["run", "1", "--lens-plan", "one"])
+        assert args.lens_plan == "one" and check_lenses(args)
+        monkeypatch.setenv("LREVIEW_LENS_PLAN", "six")
+        assert not check_lenses(build_parser().parse_args(["run", "1"]))
+        with pytest.raises(ValueError, match="--lens-plan"):
+            _config(tmp_path, lenses=True, lens_plan="six")
+
+    def test_label_names_a_forced_plan(self, tmp_path):
+        assert lens_label(_config(tmp_path, lenses=True, model="sonnet")) == (
+            "sonnet/default")
+        assert lens_label(_config(tmp_path, lenses=True, model="sonnet",
+                                  lens_plan="all")) == "sonnet/default/all"
 
 
 class TestExternalLenses:
@@ -540,7 +649,10 @@ class TestDefault:
         from lreview.bench import default_label
         from lreview.cli import build_parser
         args = build_parser().parse_args(["bench", "run", "--lenses"])
-        assert "lenses" in default_label(args)
+        assert default_label(args).endswith("-lenses")
+        args = build_parser().parse_args(
+            ["bench", "run", "--lenses", "--lens-plan", "all"])
+        assert default_label(args).endswith("-lenses-all")
 
 
 class TestLensEnv:

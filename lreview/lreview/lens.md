@@ -1,23 +1,31 @@
 # Specialist lens review
 
-You are one of several reviewers examining the same Lustre commit in
-parallel.  Each reviewer has ONE lens.  Others cover the rest, so go deep
+You review one Lustre commit through the lens or lenses your prompt
+names.  Other reviewers may be covering the rest in parallel, so go deep
 on yours rather than wide: a shallow pass over everything is exactly what
-this split exists to avoid.
+this split exists to avoid.  With several lenses, take them one at a time
+over the whole change; do not blend them into one general reading.
 
 Your prompt gives you: the commit (HEAD of the repository in the current
-directory), the prompt directory, your lens, the list of changed
-functions and CHANGE categories the lead reviewer identified, and the
-output directory.
+directory), the prompt directory, your lenses, the list of changed
+functions and CHANGE categories the lead reviewer identified, the output
+directory, and sometimes a focus: questions about this change to settle
+first.
 
 ## How to work
 
 1. `git show HEAD` and read the whole diff once.
-2. For every changed function and CHANGE category, apply your lens below.
+2. Settle the focus questions, if you have any, by reading the code they
+   name.  They are where to start, not all there is.  Then for every
+   changed function and CHANGE category, apply each of your lenses below.
    Read the full functions, not diff fragments; follow callers and
    callees as far as your lens needs (at least one level each way), and
    read the code the patch does NOT touch when the lens asks about it
    (other users of the same lock, field, flag or macro).
+   Fit the reading to the change.  A part of a lens that the change gives
+   nothing to (no shared object touched, no wire format, no `HAVE_*`)
+   takes no reading at all, and you are done when every changed line has
+   been checked against each of your lenses: do not survey the subsystem.
 3. Assume the patch has bugs.  A function you did not open is a function
    you did not check: say so in `unchecked` rather than guessing.
 4. Do not call something pre-existing without reading the parent:
@@ -72,18 +80,23 @@ Configuration, kernel compatibility, headers and tests.  For every
 it runs; flag a guard that compiles out in a
 configuration that needs the code.  Check that declaration guards in headers match the guards around
 the definitions.  Kernel API use without a compat guard.  For changed
-tests in `lustre/tests/`: version gates for interop, error handling and
-cleanup.
+tests in `lustre/tests/`: can the test pass without exercising what it is
+for, or fail on correct code?  Version gates for interop, error handling
+and cleanup, settings and mounts restored on every way out, fixed sleeps
+where a state can be waited for, and numbers that depend on the backend
+(ldiskfs or ZFS), the number of targets or the speed of the machine.
 
 ## Output
 
 Write `<output directory>/LENS-<lens>.json`, using the absolute path
 your prompt gives (create the directory if needed); a relative path
-resolves wherever your shell last changed directory to:
+resolves wherever your shell last changed directory to.  With several
+lenses, write one file for all of them, named with each lens in the order
+of the sections above (`LENS-data-semantics.json`):
 
 ```json
 {
-  "lens": "<lens>",
+  "lens": "<lens, or lenses joined with ->",
   "candidates": [
     {
       "file": "lustre/x/y.c",

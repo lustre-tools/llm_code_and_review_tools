@@ -33,7 +33,8 @@ def session_options(config, change) -> dict:
         "model": config.model, "effort": config.effort, "lean": config.lean,
         "preload": (preload_file(config).name
                     if _preloading(config, change) else None),
-        "lenses": config.lenses, "lens_model": config.lens_model,
+        "lenses": config.lenses, "lens_plan": config.lens_plan,
+        "lens_model": config.lens_model,
         "lens_effort": config.lens_effort,
         "agent_args": list(config.agent_args),
     }
