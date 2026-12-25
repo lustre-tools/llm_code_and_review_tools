@@ -1,9 +1,12 @@
-"""Lens reviews (--lenses): five lenses feed the reviewer.
+"""Lens reviews (--lenses): specialist lenses feed the reviewer.
 
-After categorising the change, the reviewer starts five subagents at
-once, one per class of bug (lens.md). Each digs into its class across
-the whole change and writes every candidate it cannot rule out to
-review-context/LENS-<lens>.json; the reviewer verifies them all in the
+There are five lenses, one per class of bug (lens.md). After
+categorising the change, the reviewer plans them (--lens-plan auto): one
+to five lens reviewers, which lenses each carries, and what it should
+settle first. --lens-plan all gives every lens its own reviewer and
+"one" gives them all to one. Each lens reviewer writes every candidate
+it cannot rule out to review-context/LENS-<its lenses>.json; the
+reviewer verifies them all in the
 protocol's own Task 2/3 and reports as usual. On lreview bench this
 found more known bugs in one run than two or three ordinary runs
 together, at the same precision (docs/lens-review-evaluation.md).
@@ -12,21 +15,23 @@ On claude the lenses run as the custom agent type "lens", defined per
 review with --agents, so their model and effort are set here, apart from
 the reviewer's; agy loads the same agent from a file in the worktree.
 The other agents have no subagent lreview can define, so lreview runs
-the five lenses itself, as headless runs of the same agent.  On codex
-and cursor, which lreview can resume, the reviewer stops after TASK 1C
-and writes its list of changed functions; lreview runs the lenses with
-that list and then resumes the reviewer, the same order as on claude.
-auggie, gemini and opencode cannot be resumed by session, so their
-lenses run before the reviewer starts, without a list.
+the lenses itself, as headless runs of the same agent.  On codex and
+cursor, which lreview can resume, the reviewer stops after TASK 1C and
+writes its list of changed functions and its plan; lreview runs the
+lenses with them and then resumes the reviewer, the same order as on
+claude. auggie, gemini and opencode cannot be resumed by session, so
+their lenses run before the reviewer starts, without a list, planned by
+the size of the commit.
 """
 
 import json
 import re
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
 LENS_PROMPT_PATH = Path(__file__).resolve().parent / "lens.md"
-# TASK 1D says "five": keep them in step.
+# TASK 1D of --lens-plan all says "five": keep them in step.
 LENSES = ("concurrency", "lifecycle", "data", "semantics", "build")
 LENS_AGENT = "lens"
 # The agents that start the lenses themselves, as subagents; lreview
@@ -35,11 +40,19 @@ NATIVE_LENS_AGENTS = ("claude", "agy")
 # The agents whose reviewer lreview stops after TASK 1C and resumes
 # once the lenses have run on its list (RESUME_AFTER_LENSES).
 RESUME_LENS_AGENTS = ("codex", "cursor")
-# Where that reviewer writes its TASK 1C list for the lenses.
+# Where that reviewer writes its TASK 1C list and its plan for the lenses.
 CHANGES_NAME = "CHANGES.md"
+PLAN_NAME = "PLAN.json"
+# How many lens reviewers: the reviewer plans them, one carries every
+# lens, or each lens has its own.
+LENS_PLANS = ("auto", "one", "all")
+DEFAULT_LENS_PLAN = "auto"
+# Without a usable plan from the reviewer, a commit up to this many
+# changed lines gets one lens reviewer and a larger one all five.
+SMALL_CHANGE = 100
 WAIT_LINE = "WAITING FOR LENSES"
 RESUME_AFTER_LENSES = (
-    "The five lenses have finished.  Continue the review from TASK 1D: "
+    "The lenses have finished.  Continue the review from TASK 1D: "
     "read every ./review-context/LENS-*.json and settle each candidate "
     "as TASK 1D says, then carry on with Task 2 and the rest of the "
     "protocol, and write the output files as the first message asked.")
@@ -107,9 +120,13 @@ are the only thing to report."""
 
 def validate_lens_options(agent: str, mode: str,
                           lens_model: Optional[str] = None,
-                          lens_effort: Optional[str] = None) -> Optional[str]:
+                          lens_effort: Optional[str] = None,
+                          lens_plan: str = DEFAULT_LENS_PLAN) -> Optional[str]:
     """Return an error string if a --lenses combination is unsupported,
     else None."""
+    if lens_plan not in LENS_PLANS:
+        return (f"--lens-plan must be one of {', '.join(LENS_PLANS)}, "
+                f"got {lens_plan!r}")
     if mode != "full":
         return "--lenses needs --mode full"
     if agent == "agy":
@@ -122,35 +139,138 @@ def validate_lens_options(agent: str, mode: str,
     return None
 
 
-def task_text(prompts_dir: Path, agent: str = "claude") -> str:
-    """TASK 1D: start the lenses, then settle what they find."""
-    names = ", ".join(f"`{lens}`" for lens in LENSES)
-    if agent == "agy":
-        head = f"""### TASK 1D: Specialist lenses (mandatory when the invoke_subagent tool is available)
+@dataclass(frozen=True)
+class LensRun:
+    """One lens reviewer: the lenses it carries and what to settle first."""
+    lenses: tuple
+    focus: tuple = ()
 
-One reviewer carrying every check through every change misses bugs that a
-focused pass finds.  Do this for every change, however small: the size of
-a change says little about its bugs.  After TASK 1C, launch five specialist subagents **in a
-single message** (five `invoke_subagent` tool calls, so they run in parallel), one per
-lens: {names}.  Use `TypeName: "{LENS_AGENT}"` (when that subagent type is
-available, else `"self"`), `Workspace: "inherit"`, and a distinct `Role` per
-lens (for example `"Concurrency Lens Reviewer"`).  Each `Prompt` says:
+    @property
+    def name(self) -> str:
+        return "-".join(self.lenses)
 
+
+def runs_by_size(plan: str, diff: Optional[str]) -> list:
+    """The lens reviewers when no reviewer has planned them."""
+    if plan == "auto":
+        changed = sum(1 for line in (diff or "").splitlines()
+                      if re.match(r"[+-](?![+-]{2} )", line))
+        plan = "one" if 0 < changed <= SMALL_CHANGE else "all"
+    if plan == "one":
+        return [LensRun(LENSES)]
+    return [LensRun((lens,)) for lens in LENSES]
+
+
+def read_plan(worktree: Path) -> Optional[list]:
+    """The lens reviewers of the reviewer's PLAN.json: known lenses only,
+    each in one reviewer; None when nothing usable is left."""
+    try:
+        wanted = json.loads(
+            (worktree / LENS_OUTPUT_DIR / PLAN_NAME).read_text())["runs"]
+        runs, seen = [], set()
+        for run in wanted:
+            named = {str(lens).strip().lower() for lens in run["lenses"]}
+            lenses = tuple(lens for lens in LENSES
+                           if lens in named and lens not in seen)
+            if not lenses:
+                continue
+            seen.update(lenses)
+            focus = run.get("focus") or []
+            if isinstance(focus, str):
+                focus = [focus]
+            runs.append(LensRun(lenses, tuple(str(q).strip() for q in focus)))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+    return runs or None
+
+
+PLAN_RULES = """\
+Choose from your TASK 1B categories how many specialist reviewers this
+change needs, one to five, and which lenses each one carries:
+
+- **One**, carrying every lens that applies: what changed sits in one
+  place (a function or two, an error path, a test script), so every lens
+  would read the same code.  Most small fixes are this, and so are changes
+  to tests, messages or documentation, whatever their size.
+- **Two or three**: the change has separate concerns, each with its own
+  code to read, such as a new lock and a new RPC field.  Keep lenses that
+  read the same code together.
+- **Four or five**: a new subsystem or a rework across many files, where
+  each lens alone has a lot to read.
+
+Judge by how much code has to be read to settle the change, not by its
+line count: a ten-line change to a lock or a state machine can need two,
+and a long rename needs one.  When this review covers only what changed
+since an earlier version, judge that part, not the whole commit.  Never
+choose none: small changes hide bugs that a single pass misses.  Leave a
+lens out only when nothing in the change is its business (`concurrency`,
+`lifecycle` and `data` for a change with no C code), and always carry
+`semantics`.  Give each lens to one reviewer only.
+
+Write each reviewer a focus: one to five questions about this change that
+its lenses should settle first, naming functions and fields, for example
+"does the new early return in foo_get() still drop the reference that
+its callers expect?".
+"""
+
+
+def _subagent_prompt(prompts_dir: Path, plan: str) -> str:
+    """What TASK 1D has each lens subagent told."""
+    which = ("Lens: <lens>" if plan == "all"
+             else "Lenses: <its lenses>\n    Focus: <its questions>")
+    return f"""\
     Follow the lens instructions in your system prompt (if it has none,
     read {LENS_PROMPT_PATH} and follow that).
-    Lens: <lens>
+    {which}
     Prompt directory: {prompts_dir}
     Commit: HEAD of the repository in <current directory>
     Output directory: <current directory>/{LENS_OUTPUT_DIR}
     Changed functions and CHANGE categories: <your TASK 1C list>
+"""
 
-Give both directories as absolute paths.  After launching all five
-subagents, end your turn with no further tool calls (do not call
+
+def task_text(prompts_dir: Path, agent: str = "claude",
+              plan: str = DEFAULT_LENS_PLAN) -> str:
+    """TASK 1D: plan and start the lenses, then settle what they find."""
+    names = ", ".join(f"`{lens}`" for lens in LENSES)
+    why = ("One reviewer carrying every check through every change misses "
+           "bugs that a\nfocused pass finds.")
+    if plan == "all":
+        why += ("  Do this for every change, however small: the size of\n"
+                "a change says little about its bugs.")
+        count, each = "five specialist subagents", f"one per\nlens: {names}"
+        them = "all five"
+    elif plan == "one":
+        count, each = "one specialist subagent", f"carrying\nevery lens: {names}"
+        them = "it"
+    else:
+        count, each = "the planned specialist subagents", "one per\nplanned reviewer"
+        them = "them"
+    planning = ""
+    if plan == "auto":
+        planning = (f"  The lenses are {names};\n`{LENS_PROMPT_PATH}` says "
+                    f"what each looks for.\n\n{PLAN_RULES}")
+    told = _subagent_prompt(prompts_dir, plan)
+    announce = ("Print the plan, one line per reviewer: `LENS PLAN: "
+                "<its lenses>: <why>`.\n" if plan == "auto" else "")
+    if agent == "agy":
+        head = f"""### TASK 1D: Specialist lenses (mandatory when the invoke_subagent tool is available)
+
+{why}{planning}
+{announce}After TASK 1C, launch {count} **in a
+single message** (`invoke_subagent` tool calls, so they run in parallel), {each}.
+Use `TypeName: "{LENS_AGENT}"` (when that subagent type is
+available, else `"self"`), `Workspace: "inherit"`, and a distinct `Role` per
+subagent (for example `"Concurrency Lens Reviewer"`).  Each `Prompt` says:
+
+{told}
+Give both directories as absolute paths.  After launching {them},
+end your turn with no further tool calls (do not call
 `schedule`, `manage_subagents`, or poll the directory, and do not start
 Task 2 while lenses are still running): the system wakes you
-automatically as each subagent finishes.  If woken up before all five
-have reported back, end your turn again with no tool calls until all five
-have completed.  Once all five have reported back, read every
+automatically as each subagent finishes.  If woken up before every one
+has reported back, end your turn again with no tool calls until they
+have.  Then read every
 `./{LENS_OUTPUT_DIR}/LENS-*.json`.  A lens candidate is not evidence by
 itself and a lens's silence proves nothing; still do your own Task 2
 analysis.
@@ -158,18 +278,31 @@ analysis.
 """
         skip_line = "\nIf the invoke_subagent tool is not available, skip this task.\n\n"
     elif agent in RESUME_LENS_AGENTS:
+        write_plan = ""
+        ran = (f"five specialist reviewers over this\ncommit, one per lens: "
+               f"{names}, each given your list," if plan == "all" else
+               f"one specialist reviewer over this\ncommit, carrying every "
+               f"lens: {names}, given your list,")
+        if plan == "auto":
+            write_plan = f"""  Write the plan
+to `./{LENS_OUTPUT_DIR}/{PLAN_NAME}` as
+
+    {{"runs": [{{"lenses": ["<lens>", ...], "focus": ["<question>", ...],
+               "why": "<why these together>"}}, ...]}}
+
+"""
+            ran = ("the specialist reviewers you planned over this\n"
+                   "commit, each given your list and its focus,")
         head = f"""### TASK 1D: Specialist lenses (lreview runs them while you wait)
 
-One reviewer carrying every check through every change misses bugs that a
-focused pass finds.  Do this for every change, however small: the size of
-a change says little about its bugs.  After TASK 1C, write your TASK 1C
+{why}{planning}
+After TASK 1C, write your TASK 1C
 list (the changed functions and their CHANGE categories) to
-`./{LENS_OUTPUT_DIR}/{CHANGES_NAME}`, then end your turn at once with the
+`./{LENS_OUTPUT_DIR}/{CHANGES_NAME}`.{write_plan or "  "}Then end your turn at once with the
 single line `{WAIT_LINE}`.  Do not start Task 2 and write no other
-output file yet.  lreview then runs five specialist reviewers over this
-commit, one per lens: {names}, each given your list, and resumes this
+output file yet.  lreview then runs {ran} and resumes this
 conversation when they have finished.  Each writes every candidate it
-could not rule out to `./{LENS_OUTPUT_DIR}/LENS-<lens>.json`.  When you
+could not rule out to `./{LENS_OUTPUT_DIR}/LENS-<its lenses>.json`.  When you
 are resumed, read every `./{LENS_OUTPUT_DIR}/LENS-*.json`.  A lens whose
 file is missing or unreadable did not finish: say which in your summary
 and go on.  A lens candidate is not evidence by itself and a lens's
@@ -181,10 +314,11 @@ silence proves nothing; still do your own Task 2 analysis.
         head = f"""### TASK 1D: Specialist lenses (already run)
 
 One reviewer carrying every check through every change misses bugs that a
-focused pass finds.  Before this review started, lreview ran five
-specialist reviewers over this commit, one per lens: {names}.  Each
+focused pass finds.  Before this review started, lreview ran
+specialist reviewers over this commit that together carry the lenses
+{names}.  Each
 wrote every candidate it could not rule out to
-`./{LENS_OUTPUT_DIR}/LENS-<lens>.json`.  After TASK 1C, read every
+`./{LENS_OUTPUT_DIR}/LENS-<its lenses>.json`.  After TASK 1C, read every
 `./{LENS_OUTPUT_DIR}/LENS-*.json`.  A lens whose file is missing or
 unreadable did not finish: say which in your summary and go on.  A lens
 candidate is not evidence by itself and a lens's silence proves nothing;
@@ -195,22 +329,14 @@ still do your own Task 2 analysis.
     else:
         head = f"""### TASK 1D: Specialist lenses (mandatory when the Agent tool is available)
 
-One reviewer carrying every check through every change misses bugs that a
-focused pass finds.  Do this for every change, however small: the size of
-a change says little about its bugs.  After TASK 1C, launch five specialist subagents **in a
-single message** (five Agent tool calls, so they run in parallel), one per
-lens: {names}.  Use
+{why}{planning}
+{announce}After TASK 1C, launch {count} **in a
+single message** (Agent tool calls, so they run in parallel), {each}.
+Use
 `subagent_type: "{LENS_AGENT}"` when that agent type exists, else the default.  Each
 prompt says:
 
-    Follow the lens instructions in your system prompt (if it has none,
-    read {LENS_PROMPT_PATH} and follow that).
-    Lens: <lens>
-    Prompt directory: {prompts_dir}
-    Commit: HEAD of the repository in <current directory>
-    Output directory: <current directory>/{LENS_OUTPUT_DIR}
-    Changed functions and CHANGE categories: <your TASK 1C list>
-
+{told}
 Give both directories as absolute paths.  While they run you have nothing
 to wait on: when they return, read every
 `./{LENS_OUTPUT_DIR}/LENS-*.json`.  A lens candidate is not evidence by
@@ -240,10 +366,11 @@ then output:
     return head + settle + skip_line
 
 
-def with_task(protocol: str, prompts_dir: Path, agent: str = "claude") -> str:
+def with_task(protocol: str, prompts_dir: Path, agent: str = "claude",
+              plan: str = DEFAULT_LENS_PLAN) -> str:
     """review-core.md with TASK 1D in front of Task 2, where it was
     measured; at the end when that heading has moved."""
-    task = task_text(prompts_dir, agent=agent)
+    task = task_text(prompts_dir, agent=agent, plan=plan)
     if TASK_2_HEADING in protocol:
         return protocol.replace(TASK_2_HEADING, task + TASK_2_HEADING, 1)
     return protocol.rstrip("\n") + "\n\n" + task
@@ -251,7 +378,7 @@ def with_task(protocol: str, prompts_dir: Path, agent: str = "claude") -> str:
 
 def lens_prompt(commit_diff: Optional[str] = None) -> str:
     """The lens agent's system prompt: lens.md, and the commit's diff
-    when it is small enough.  The five lenses of a review share it, so
+    when it is small enough.  The lenses of a review share it, so
     it is cached once instead of each lens reading the same files."""
     text = ("You are a specialist Lustre kernel code reviewer.  Follow "
             "these lens instructions exactly.\n\n"
@@ -266,13 +393,20 @@ def lens_prompt(commit_diff: Optional[str] = None) -> str:
     return text
 
 
-def external_lens_prompt(lens: str, prompts_dir: Path, worktree: Path,
+def external_lens_prompt(run, prompts_dir: Path, worktree: Path,
                          diff: Optional[str] = None,
                          changes: Optional[str] = None) -> str:
-    """The whole prompt of a lens lreview runs itself: the lens agent's
-    instructions, then the task the reviewer gives a lens subagent.
+    """The whole prompt of a lens reviewer lreview runs itself: the lens
+    agent's instructions, then the task the reviewer gives a lens
+    subagent.  run is a LensRun, or the name of one lens.
     changes is the reviewer's TASK 1C list; without one the lens takes
     every function the diff touches."""
+    if isinstance(run, str):
+        run = LensRun((run,))
+    which = ("Lens: " if len(run.lenses) == 1 else "Lenses: ") + (
+        ", ".join(run.lenses))
+    if run.focus:
+        which += "\n    Focus:\n" + "\n".join(f"      - {q}" for q in run.focus)
     if changes and changes.strip():
         listed = ("Changed functions and CHANGE categories (the lead "
                   "reviewer's list):\n\n"
@@ -287,7 +421,7 @@ def external_lens_prompt(lens: str, prompts_dir: Path, worktree: Path,
 
 ## Your task
 
-    Lens: {lens}
+    {which}
     Prompt directory: {prompts_dir}
     Commit: HEAD of the repository in {worktree}
     Output directory: {worktree}/{LENS_OUTPUT_DIR}
@@ -361,10 +495,17 @@ def write_agy_lens_agent(worktree: Path, model: Optional[str] = None,
 
 
 def lens_files(repo_dir: Path) -> list:
-    """The lenses' files, and the reviewer's list for them."""
+    """The lenses' files, and the reviewer's list and plan for them."""
     out = repo_dir / LENS_OUTPUT_DIR
-    return sorted(out.glob("LENS-*.json")) + (
-        [out / CHANGES_NAME] if (out / CHANGES_NAME).is_file() else [])
+    return sorted(out.glob("LENS-*.json")) + [
+        out / name for name in (CHANGES_NAME, PLAN_NAME)
+        if (out / name).is_file()]
+
+
+def lens_runs(repo_dir: Path) -> list:
+    """The lens reviewers that left a file: ["data", "semantics-build"]."""
+    return [f.stem[len("LENS-"):] for f in
+            sorted((repo_dir / LENS_OUTPUT_DIR).glob("LENS-*.json"))]
 
 
 def record_preexisting(path: Path, results_dir: Path, slug: str,
@@ -399,7 +540,8 @@ def record_preexisting(path: Path, results_dir: Path, slug: str,
 
 # What chat gets of a lens review at most; a review writes 6 KB on average.
 DOSSIER_MAX = 60_000
-_LENS_FILE_RE = re.compile(r"LENS-(%s)\.json" % "|".join(LENSES))
+_LENS_FILE_RE = re.compile(
+    r"LENS-((?:%(l)s)(?:-(?:%(l)s))*)\.json" % {"l": "|".join(LENSES)})
 _HEREDOC_RE = re.compile(r"<<-?\s*['\"]?(\w+)['\"]?[^\n]*\n(.*?)\n\1\b", re.S)
 _VERDICT_RE = re.compile(
     r"LENS DISPOSITIONS|^LENSES: |\b(?:CONFIRMED|ELIMINATED|PRE-EXISTING|"
@@ -436,7 +578,8 @@ def dossier(log_path: Path) -> str:
                         and _VERDICT_RE.search(block["text"])):
                     verdicts.append(block["text"].strip())
     parts = [f"### {lens}\n{candidates[lens]}"
-             for lens in LENSES if lens in candidates]
+             for lens in sorted(candidates, key=lambda name: LENSES.index(
+                 name.split("-")[0]))]
     if not parts:
         return ""
     text = "## What the lenses suspected\n\n" + "\n\n".join(parts)

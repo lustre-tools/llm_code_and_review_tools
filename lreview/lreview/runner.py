@@ -454,10 +454,12 @@ class BatchConfig:
     # Review a commit with Lustre-change: trailers, or a change off
     # upstream master that matches one on master, as a backport
     backport: bool = False
-    # full mode: five lenses feed the reviewer (lenses.py), as
-    # subagents on claude and agy and run by lreview for the other
-    # agents; lens_model None means the review's own model
+    # full mode: lenses feed the reviewer (lenses.py), as subagents on
+    # claude and agy and run by lreview for the other agents;
+    # lens_model None means the review's own model, lens_plan is one of
+    # lenses.LENS_PLANS
     lenses: bool = False
+    lens_plan: str = "auto"
     lens_model: Optional[str] = None
     lens_effort: Optional[str] = None
     # Beside each Gerrit review: `gerrit conflicts` on the change, and on
@@ -514,7 +516,8 @@ class BatchConfig:
         if self.lenses:
             from .lenses import validate_lens_options
             err = validate_lens_options(self.agent, self.mode,
-                                        self.lens_model, self.lens_effort)
+                                        self.lens_model, self.lens_effort,
+                                        self.lens_plan)
             if err:
                 raise ValueError(err)
             if self.agent != "agy":
@@ -679,7 +682,8 @@ def preload_file(config: BatchConfig) -> Path:
         text = (config.prompts_dir / name).read_text()
         if config.lenses and name == "review-core.md":
             from .lenses import with_task
-            text = with_task(text, config.prompts_dir, agent=config.agent)
+            text = with_task(text, config.prompts_dir, agent=config.agent,
+                             plan=config.lens_plan)
         parts.append(f"\n\n======== {name} ========\n\n{text}")
     parts.append(f"\n\n======== lreview ========\n\n{CLOSING_NOTE}\n")
     content = "".join(parts)
@@ -878,24 +882,30 @@ def lens_log_path(log_path: Path, lens: str) -> Path:
 
 def run_lenses(config: BatchConfig, change, worktree_dir: Path,
                log_path: Path, extra_env: dict,
-               changes: Optional[str] = None) -> tuple:
-    """Run the five lenses at once, each a headless run of the review's
-    agent that writes its LENS file in the worktree, and wait for them.
-    changes is the reviewer's TASK 1C list, when it wrote one.  A lens
+               changes: Optional[str] = None,
+               runs: Optional[list] = None) -> tuple:
+    """Run the lens reviewers at once, each a headless run of the
+    review's agent that writes its LENS file in the worktree, and wait
+    for them.  runs are the LensRuns the reviewer planned; without them
+    the commit's size decides.  changes is the reviewer's TASK 1C list,
+    when it wrote one.  A lens
     that fails or runs out of time leaves no file; the reviewer is told
     to go on without it.  Returns the lenses' (tokens, cost), either
     possibly None."""
-    from .lenses import (LENS_OUTPUT_DIR, LENSES, commit_diff,
-                         external_lens_prompt)
+    from .lenses import (LENS_OUTPUT_DIR, commit_diff, external_lens_prompt,
+                         runs_by_size)
     spec = get_agent(config.agent)
     (worktree_dir / LENS_OUTPUT_DIR).mkdir(exist_ok=True)
     diff = commit_diff(worktree_dir)
+    if not runs:
+        runs = runs_by_size(config.lens_plan, diff)
     on_stdin = config.agent in ("codex", "cursor")
     timeout = max(1.0, config.timeout * LENS_TIMEOUT_SHARE)
 
-    def one(lens: str) -> tuple:
+    def one(lens_run) -> tuple:
+        lens = lens_run.name
         lens_log = lens_log_path(log_path, lens)
-        prompt = external_lens_prompt(lens, config.prompts_dir,
+        prompt = external_lens_prompt(lens_run, config.prompts_dir,
                                       worktree_dir, diff, changes)
         stdin_path = None
         if on_stdin:
@@ -916,12 +926,13 @@ def run_lenses(config: BatchConfig, change, worktree_dir: Path,
         except OSError as exc:
             outcome = f"failed: {exc}"
         if not (worktree_dir / LENS_OUTPUT_DIR / f"LENS-{lens}.json").is_file():
-            outcome += ", no LENS file"
+            outcome += ", no LENS file of that name"
         return lens, outcome, parse_final_usage(lens_log)
 
-    _log(f"[{change.slug}] running the {len(LENSES)} lenses")
-    with ThreadPoolExecutor(max_workers=len(LENSES)) as pool:
-        done = list(pool.map(one, LENSES))
+    _log(f"[{change.slug}] running {len(runs)} lens reviewer(s): "
+         + ", ".join(r.name for r in runs))
+    with ThreadPoolExecutor(max_workers=len(runs)) as pool:
+        done = list(pool.map(one, runs))
     usage = (None, None)
     for _, _, more in done:
         usage = _add_usage(usage, more)
@@ -939,7 +950,7 @@ def _review_until_lenses(config: BatchConfig, change, worktree_dir: Path,
     the lenses has done its review: its log becomes the review's, and
     the command returned is None, with that run's exit code."""
     from .lenses import (CHANGES_NAME, LENS_OUTPUT_DIR,
-                         RESUME_AFTER_LENSES)
+                         RESUME_AFTER_LENSES, read_plan)
     first_log = log_path.with_suffix(".before-lenses.jsonl")
     try:
         rc = run(cmd, stdin_path, first_log)
@@ -953,10 +964,16 @@ def _review_until_lenses(config: BatchConfig, change, worktree_dir: Path,
              "lenses; its run is the review")
         first_log.replace(log_path)
         return None, rc, (None, None)
+    runs = None
+    if config.lens_plan == "auto":
+        runs = read_plan(worktree_dir)
+        if runs is None:
+            _log(f"[{change.slug}] note: no usable lens plan from the "
+                 "reviewer; planning by the commit's size")
     usage = _add_usage(parse_final_usage(first_log),
                        run_lenses(config, change, worktree_dir, log_path,
                                   extra_env, changes.read_text(
-                                      errors="replace")))
+                                      errors="replace"), runs))
     _log(f"[{change.slug}] resuming the reviewer")
     resume = get_agent(config.agent).build_cmd(
         config.model, config.effort, config.agent_args,
@@ -968,13 +985,14 @@ def _review_until_lenses(config: BatchConfig, change, worktree_dir: Path,
 
 def lens_label(config: BatchConfig) -> Optional[str]:
     """How the lenses ran, for the results: "<model>/<effort>" (or the
-    subagent model tier for agy)."""
+    subagent model tier for agy), with the plan unless it is auto."""
     if not config.lenses:
         return None
+    plan = "" if config.lens_plan == "auto" else f"/{config.lens_plan}"
     if config.agent == "agy":
-        return config.lens_model or "inherit"
+        return (config.lens_model or "inherit") + plan
     return (f"{config.lens_model or config.model or 'default'}/"
-            f"{config.lens_effort or 'default'}")
+            f"{config.lens_effort or 'default'}{plan}")
 
 
 def attach_backport(config: BatchConfig, change: ResolvedChange) -> None:

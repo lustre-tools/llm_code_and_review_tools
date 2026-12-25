@@ -72,24 +72,35 @@ def default_stall_timeout() -> int:
 
 
 def _add_lens_options(parser) -> None:
+    from .lenses import DEFAULT_LENS_PLAN, LENS_PLANS, SMALL_CHANGE
     from .models import EFFORT_LEVELS
     parser.add_argument(
         "--lenses", action=argparse.BooleanOptionalAction,
         default=_env_flag("LREVIEW_LENSES", None),
-        help="Lens review (full mode): five lenses (concurrency, "
-             "lifecycle, data, semantics, build) each dig into one "
-             "class of bug and write what they suspect, and the "
+        help="Lens review (full mode): lenses (concurrency, "
+             "lifecycle, data, semantics, build) dig into one "
+             "class of bug each and write what they suspect, and the "
              "reviewer verifies every candidate. claude and agy start "
              "them as subagents after categorising the change. For "
              "codex and cursor the reviewer stops after categorising, "
-             "lreview runs the lenses as five runs of the same agent, "
+             "lreview runs the lenses as runs of the same agent, "
              "then resumes it; for auggie, gemini and opencode lreview "
-             "runs them before the reviewer starts. Cost on claude: "
-             "about 2x an ordinary review (lenses at medium); on "
-             "cursor 3.5x to 5x; see "
+             "runs them before the reviewer starts. --lens-plan says "
+             "how many reviewers carry them; see "
              "lreview/docs/lens-review-evaluation.md. Default: "
              "$LREVIEW_LENSES, else on in full mode (not --github) for "
              "every agent but cursor; --no-lenses turns it off")
+    parser.add_argument(
+        "--lens-plan", choices=LENS_PLANS,
+        default=os.environ.get("LREVIEW_LENS_PLAN") or DEFAULT_LENS_PLAN,
+        help="How many lens reviewers carry the five lenses. auto: the "
+             "reviewer decides from the change, one for a small fix up "
+             "to five for a large one, and gives each the questions to "
+             "settle first (auggie, gemini and opencode: one up to "
+             f"{SMALL_CHANGE} changed lines, else five). one: a single "
+             "reviewer with every lens. all: a reviewer for each lens, "
+             "whatever the change. Default: $LREVIEW_LENS_PLAN, else "
+             "auto")
     parser.add_argument(
         "--lens-model", default=None,
         help="Model for the lenses (default the review's; agy: "
@@ -194,7 +205,8 @@ def check_lenses(args) -> bool:
     if args.lenses:
         args.lens_model = canonical_model(args.agent, args.lens_model)
         err = validate_lens_options(args.agent, args.mode,
-                                    args.lens_model, args.lens_effort)
+                                    args.lens_model, args.lens_effort,
+                                    args.lens_plan)
         if err:
             print(f"error: {err}")
             return False
@@ -228,9 +240,10 @@ def lens_effort(args):
 def lens_label_args(args) -> str:
     """The lenses' model and effort, for the run's summary."""
     if args.agent == "agy":
-        return args.lens_model or "inherit"
+        return f"{args.lens_model or 'inherit'}, plan {args.lens_plan}"
     model = args.lens_model or resolve_model(args.agent, args.model)
     return (f"{model or 'default'}, {lens_effort(args) or 'default effort'}"
+            f", plan {args.lens_plan}"
             + ("" if args.agent == "claude" else ", run by lreview"))
 
 
@@ -794,6 +807,7 @@ def cmd_run(args) -> int:
         preload=args.preload,
         backport=args.backport,
         lenses=args.lenses,
+        lens_plan=args.lens_plan,
         lens_model=args.lens_model,
         lens_effort=lens_effort(args),
         conflicts=bool(getattr(args, "conflicts", False)),
@@ -1101,7 +1115,8 @@ def cmd_bench(args) -> int:
             stall_retry=args.stall_retry, mode=args.mode, agent=args.agent,
             model=model, effort=args.effort,
             lean=args.lean, preload=args.preload,
-            lenses=args.lenses, lens_model=args.lens_model,
+            lenses=args.lenses, lens_plan=args.lens_plan,
+            lens_model=args.lens_model,
             lens_effort=lens_effort(args),
             env=bench.offline_env(bench_dir) if args.offline else {},
             allowed_tools=allow, denied_tools=deny,

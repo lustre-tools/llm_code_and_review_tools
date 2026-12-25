@@ -204,7 +204,8 @@ def environment(config, cases_path: Path = CASES_PATH) -> dict:
         "agent_version": version([config.agent, "--version"]),
         "model": config.model, "effort": config.effort, "mode": config.mode,
         "lean": config.lean, "preload": config.preload,
-        "lenses": config.lenses, "lens_model": config.lens_model,
+        "lenses": config.lenses, "lens_plan": config.lens_plan,
+        "lens_model": config.lens_model,
         "lens_effort": config.lens_effort,
         "offline": "offline-bin" in config.env.get("PATH", ""),
         "agent_args": config.agent_args,
@@ -1268,7 +1269,8 @@ def default_label(args) -> str:
     if args.mode != "full":
         parts.append(args.mode)
     if getattr(args, "lenses", False):
-        parts.append("lenses")
+        parts.append("lenses" if args.lens_plan == "auto"
+                     else f"lenses-{args.lens_plan}")
     if not args.lean:
         parts.append("nolean")
     if not args.preload:
