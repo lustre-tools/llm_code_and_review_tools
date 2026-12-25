@@ -45,8 +45,9 @@
 # lenses = false                      # on in full mode (not cursor), off
 #                                     # for light and --github; see
 #                                     # "Lens reviews"
-# lens-model = "opus"                 # the review's model (agy: flash)
-# lens-effort = "high"                # medium (claude, codex)
+# lens-model = "opus"                 # the review's model
+#                                     # (agy: gemini-helium)
+# lens-effort = "high"                # medium (claude, codex, agy)
 # conflicts = false                   # true: 'gerrit conflicts' after
 #                                     # each Gerrit review
 

@@ -2064,74 +2064,6 @@ def test_agy_worktree_scrubbed_but_in_place_untouched(tmp_path, monkeypatch):
     assert (repo / ".agents" / "hooks.json").is_file()
 
 
-def test_agy_lenses_writes_agent_md_and_cleans_in_place(repo, tmp_path, monkeypatch):
-    """agy --lenses writes .agents/agents/lens.md in the review worktree
-    (with the commit diff inlined) and cleans it back up after an in-place
-    review."""
-    from lreview.lenses import AGY_LENS_AGENT_REL
-    prompts = tmp_path / "prompts"
-    (prompts / "subsystem").mkdir(parents=True)
-    for name in ("technical-patterns.md", "lustre-commit-message.md",
-                 "lustre-style.md", "subsystem/build.md",
-                 "subsystem/subsystem.md"):
-        (prompts / name).write_text(f"{name}\n")
-    (prompts / "review-core.md").write_text(
-        "# Protocol\n\n### Task 2: Analyze the changes for regressions\n")
-
-    seen_lens_md = tmp_path / "seen-lens.md"
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-    stub = bin_dir / "agy"
-    stub.write_text(
-        "#!/bin/sh\n"
-        f"cp .agents/agents/lens.md {seen_lens_md}\n"
-        "printf '{\"author\":\"a\",\"sha\":\"s\",\"subject\":\"t\","
-        "\"issues-found\":0,\"issue-severity-score\":\"none\","
-        "\"issue-severity-explanation\":\"clean\"}' > review-metadata.json\n"
-        "echo '{\"event\":\"result\",\"result\":{"
-        "\"conversation_id\":\"c-lens\",\"status\":\"SUCCESS\","
-        "\"usage\":{\"input_tokens\":100,\"output_tokens\":20,\"total_tokens\":120}}}'\n")
-    stub.chmod(0o755)
-    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
-
-    sha = _git(repo, "rev-parse", "HEAD")
-    # 1. Disposable worktree run
-    cfg = _config(repo, tmp_path / "wt-out", agent="agy", prompts_dir=prompts,
-                  preload=True, lenses=True, lens_model="flash",
-                  keep_worktrees=True)
-    results = run_batch(cfg, [_change(102, sha)])
-    assert len(results) == 1
-    assert results[0].status == STATUS_CLEAN
-    assert results[0].lenses == "flash"
-    lens_md_text = seen_lens_md.read_text()
-    assert "model: flash\n" in lens_md_text
-    assert "## The commit under review" in lens_md_text
-
-    # 2. In-place run removes the temporary .agents/agents/lens.md afterwards
-    seen_lens_md.unlink()
-    ip_cfg = _config(repo, tmp_path / "ip-out", agent="agy",
-                     prompts_dir=prompts, preload=False, lenses=True)
-    ip_results = run_batch(ip_cfg, [_change(103, sha)], in_place=True)
-    assert len(ip_results) == 1
-    assert ip_results[0].status == STATUS_CLEAN
-    assert ip_results[0].lenses == "inherit"
-    assert "model: inherit\n" in seen_lens_md.read_text()
-    assert not (repo / AGY_LENS_AGENT_REL).exists()
-    assert not (repo / ".agents").exists()
-
-    # 3. In-place run restores a pre-existing symlink without overwriting its target
-    target = tmp_path / "user-lens.md"
-    target.write_text("user lens content\n")
-    lens_link = repo / AGY_LENS_AGENT_REL
-    lens_link.parent.mkdir(parents=True)
-    lens_link.symlink_to(target)
-    ip_results2 = run_batch(ip_cfg, [_change(104, sha)], in_place=True)
-    assert ip_results2[0].status == STATUS_CLEAN
-    assert lens_link.is_symlink()
-    assert os.readlink(lens_link) == str(target)
-    assert target.read_text() == "user lens content\n"
-
-
 class TestPluginsOff:
     """A lean claude review gets settings that disable the user's
     plugins; --no-lean and other agents keep them."""
@@ -2271,16 +2203,26 @@ class TestRefusalFallback:
         assert len(calls) == 1
 
 
-# A codex, or cursor's agent, that plays every part of a lens review:
+# A codex, cursor's agent, or agy that plays every part of a lens review:
 # a lens when its prompt names one (it writes its LENS file and notes
 # whether it got the reviewer's list, or fails for the lens in
 # STUB_FAIL_LENS); the reviewer stopping after TASK 1C when asked to
 # wait for the lenses (unless STUB_NO_PAUSE); and the reviewer resumed,
 # or one with no lenses, which notes the LENS files it found.
+# STUB_SILENT_LENS goes quiet while the other lenses keep writing;
+# STUB_STALL_ONCE (before-lenses or resumed) is where the reviewer goes
+# quiet the first time.
 STUB_LENS_AGENT = """#!/bin/bash
+me=$(basename "$0")
 for last; do :; done
-# codex reads a "-" prompt from stdin, cursor one it was not given.
-case "$last" in -*) prompt=$(cat);; *) prompt=$last;; esac
+# codex reads a "-" prompt from stdin, cursor one it was not given,
+# and agy reads NDJSON from stdin when given --input-format stream-json.
+case " $* " in
+    *" --input-format stream-json "*)
+        prompt=$(python3 -c 'import json, sys; print(json.loads(sys.stdin.readline())["message"]["content"])');;
+    *)
+        case "$last" in -*) prompt=$(cat);; *) prompt=$last;; esac;;
+esac
 if [ -n "$STUB_ARGS_LOG" ]; then
     # Parallel lenses share this log. Keep each argument list and its
     # terminating -- together so _invocations can separate the runs.
@@ -2289,15 +2231,33 @@ if [ -n "$STUB_ARGS_LOG" ]; then
         printf '%s\\n' "$@" --
     } >> "$STUB_ARGS_LOG"
 fi
-case " $* " in *" resume "*|*" --resume "*) resumed=1;; esac
+case " $* " in *" resume "*|*" --resume "*|*" --conversation "*) resumed=1;; esac
 usage() {
-    echo '{"type":"turn.completed","usage":{"input_tokens":'$1',"output_tokens":'$2'}}'
-    echo '{"type":"result","session_id":"sess-9","usage":{"inputTokens":'$1',"outputTokens":'$2'}}'
+    if [ "$me" = "agy" ]; then
+        echo '{"event":"result","result":{"conversation_id":"conv-9","status":"SUCCESS","usage":{"input_tokens":'$1',"output_tokens":'$2',"total_tokens":'$(($1+$2))'}}}'
+    else
+        echo '{"type":"turn.completed","usage":{"input_tokens":'$1',"output_tokens":'$2'}}'
+        echo '{"type":"result","session_id":"sess-9","usage":{"inputTokens":'$1',"outputTokens":'$2'}}'
+    fi
 }
-echo '{"type":"thread.started","thread_id":"thread-9"}'
-echo '{"type":"system","subtype":"init","session_id":"sess-9"}'
+if [ "$me" = "agy" ]; then
+    echo '{"event":"init","conversation_id":"conv-9","init":{"model":"gemini-4-neon"}}'
+else
+    echo '{"type":"thread.started","thread_id":"thread-9"}'
+    echo '{"type":"system","subtype":"init","session_id":"sess-9"}'
+fi
+go_quiet_once() {
+    if [ "$STUB_STALL_ONCE" = "$1" ] && [ ! -e "$STUB_ARGS_LOG.stalled" ]; then
+        touch "$STUB_ARGS_LOG.stalled"
+        exec sleep 30
+    fi
+}
 lens=$(printf '%s\\n' "$prompt" | sed -n 's/^    Lens: //p')
 if [ -n "$lens" ]; then
+    if [ "$lens" = "$STUB_SILENT_LENS" ]; then exec sleep 30; fi
+    if [ -n "$STUB_SILENT_LENS" ]; then
+        for i in 1 2 3 4 5 6 7 8 9 10; do echo '{"event":"step_update"}'; sleep 0.25; done
+    fi
     out=$(printf '%s\\n' "$prompt" | sed -n 's/^    Output directory: //p')
     if [ "$lens" = "$STUB_FAIL_LENS" ]; then echo "lens broke"; exit 1; fi
     case "$prompt" in *"lead reviewer's list"*"foo(): fix"*)
@@ -2308,6 +2268,7 @@ if [ -n "$lens" ]; then
 fi
 if [ -z "$resumed" ] && [ -z "$STUB_NO_PAUSE" ]; then
     case "$prompt" in *"WAITING FOR LENSES"*)
+        go_quiet_once before-lenses
         mkdir -p review-context
         echo "foo(): fix" > review-context/CHANGES.md
         echo "WAITING FOR LENSES"
@@ -2315,11 +2276,17 @@ if [ -z "$resumed" ] && [ -z "$STUB_NO_PAUSE" ]; then
         exit 0;;
     esac
 fi
+go_quiet_once resumed
 ls review-context > seen-lenses.txt 2>/dev/null
 printf '{"author":"a","sha":"s","subject":"t","issues-found":0,\\
 "issue-severity-score":"none","issue-severity-explanation":"e"}' \\
     > review-metadata.json
-usage 1000 100
+if [ "$me" = "agy" ] && [ -n "$resumed" ]; then
+    # Real agy reports cumulative conversation usage on --conversation resume.
+    usage 1500 150
+else
+    usage 1000 100
+fi
 """
 
 LENS_NAMES = ("concurrency", "lifecycle", "data", "semantics", "build")
@@ -2327,14 +2294,14 @@ LENS_NAMES = ("concurrency", "lifecycle", "data", "semantics", "build")
 
 class TestLreviewRunsTheLenses:
     """The agents without subagents: lreview runs the five lenses in the
-    review's worktree.  codex and cursor stop after TASK 1C for them and
-    are resumed; the others get them before the reviewer starts."""
+    review's worktree.  codex, cursor and agy stop after TASK 1C for
+    them and are resumed; the others get them before the reviewer starts."""
 
     @pytest.fixture
     def stub(self, tmp_path, monkeypatch):
         bin_dir = tmp_path / "bin"
         bin_dir.mkdir()
-        for name in ("codex", "agent", "gemini"):
+        for name in ("codex", "agent", "agy", "gemini"):
             stub = bin_dir / name
             stub.write_text(STUB_LENS_AGENT)
             stub.chmod(0o755)
@@ -2355,7 +2322,7 @@ class TestLreviewRunsTheLenses:
     def _seen(self, wt):
         return (wt / "seen-lenses.txt").read_text().split()
 
-    @pytest.mark.parametrize("agent", ["codex", "cursor"])
+    @pytest.mark.parametrize("agent", ["codex", "cursor", "agy"])
     def test_reviewer_stops_for_the_lenses_and_is_resumed(
             self, repo, tmp_path, stub, agent):
         result, wt = self._run(repo, tmp_path, agent=agent,
@@ -2376,6 +2343,12 @@ class TestLreviewRunsTheLenses:
             assert resumed[-2:] == ["thread-9", RESUME_AFTER_LENSES]
             assert all('model_reasoning_effort="medium"' in r
                        for r in runs[1:6])
+        elif agent == "agy":
+            assert resumed[resumed.index("--conversation") + 1] == "conv-9"
+            assert resumed[resumed.index("-p") + 1] == RESUME_AFTER_LENSES
+            for lens_run in runs[1:6]:
+                assert lens_run[lens_run.index("--input-format") + 1] == "stream-json"
+                assert lens_run[lens_run.index("--effort") + 1] == "medium"
         else:
             assert resumed[resumed.index("--resume") + 1] == "sess-9"
         logs = {p.name.split(".")[-2] for p in
@@ -2398,6 +2371,31 @@ class TestLreviewRunsTheLenses:
         assert result.status == STATUS_CLEAN, result.error
         assert "LENS-data.json" not in self._seen(wt)
         assert result.tokens == 550 + 4 * 110 + 1100
+
+    def test_only_the_silent_lens_is_a_stall(self, repo, tmp_path, stub,
+                                             monkeypatch):
+        """Each lens has its own stall timer: the one that goes quiet is
+        ended, and the four that keep writing past the limit finish."""
+        monkeypatch.setenv("STUB_SILENT_LENS", "data")
+        result, wt = self._run(repo, tmp_path, agent="agy", stall_timeout=1)
+        assert result.status == STATUS_CLEAN, result.error
+        assert {f for f in self._seen(wt) if f.startswith("LENS-")} == {
+            f"LENS-{lens}.json" for lens in LENS_NAMES if lens != "data"}
+        assert result.duration < 20
+        assert result.stalls == []
+        assert len(_invocations(stub)) == 7
+
+    @pytest.mark.parametrize("where", ["before-lenses", "resumed"])
+    @pytest.mark.parametrize("agent", ["codex", "agy"])
+    def test_a_stalled_reviewer_is_retried_and_the_lenses_run_once(
+            self, repo, tmp_path, stub, monkeypatch, agent, where):
+        monkeypatch.setenv("STUB_STALL_ONCE", where)
+        result, wt = self._run(repo, tmp_path, agent=agent, stall_timeout=1)
+        assert result.status == STATUS_CLEAN, result.error
+        assert len(result.stalls) == 1
+        assert set(self._seen(wt)) >= {f"LENS-{lens}.json"
+                                       for lens in LENS_NAMES}
+        assert len(_invocations(stub)) == 8
 
     def test_other_agents_get_the_lenses_first(self, repo, tmp_path, stub):
         result, wt = self._run(repo, tmp_path, agent="gemini")
