@@ -551,6 +551,16 @@ class TestParseReview:
                                   "kreview-3_ps1-x.1.lens-build.jsonl",
                                   "kreview-3_ps1-x.1.lens-data.jsonl"]
 
+        # A resumed run that failed without usage covers nothing: what was
+        # spent before it still counts.
+        log.write_text(json.dumps({"event": "result", "result": {
+            "conversation_id": "c-1", "status": "ERROR",
+            "duration_seconds": 1.0}}) + "\n")
+        s = parse_review(log).summary()
+        assert s["tokens"]["new_input"] == 1900
+        assert s["tokens"]["output"] == 230
+        assert s["wall_s"] == 131.0
+
     def test_review_without_lenses_is_its_log(self, review_log):
         from lreview.telemetry import parse_review
         assert parse_review(review_log).summary() == \

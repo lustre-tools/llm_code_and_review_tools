@@ -889,7 +889,7 @@ def parse_review(path: Path) -> Telemetry:
     agy_cumulative = (tel.agent == "agy" and before is not None
                       and bool(tel.session_id)
                       and tel.session_id == before.session_id
-                      and bool(tel.agy_usage or tel.reported_tokens))
+                      and bool(tel.reported_tokens))
     if agy_cumulative and tel.reported_seconds:
         wall = tel.reported_seconds
     else:
