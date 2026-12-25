@@ -303,6 +303,8 @@ class TestCli:
                                       "--lens-effort", "low")) == "low"
         assert lens_effort(self._args("--agent", "agy",
                                       "--model", "gemini-4-hydrogen-high")) is None
+        assert lens_effort(self._args(
+            "--agent", "agy", "--lens-model", "gemini-4-hydrogen-high")) is None
         assert lens_effort(self._args("--agent", "cursor")) is None
         assert lens_effort(self._args("--no-lenses")) is None
 
