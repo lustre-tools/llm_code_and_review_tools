@@ -539,3 +539,63 @@ class TestRetention:
         assert cli.load() == []
         monkeypatch.setenv("PATCHMAP_RETAIN_DAYS", "x")
         assert len(cli.load()) == 1
+
+
+class TestAmbiguousSet:
+    """set never picks one of several rows a key matches."""
+
+    ROWS = (
+        '- {patch: 101, branch: "master", dir: "~/src/lc", host: "here", state: "a"}\n'
+        '- {patch: 102, branch: "master", dir: "~/src/lc", host: "here", state: "b"}\n'
+    )
+
+    def test_shared_dir_refuses_and_lists_the_rows(self, capsys, isolated):
+        path = isolated / "map.yaml"
+        path.write_text(self.ROWS)
+        with pytest.raises(SystemExit) as e:
+            run(capsys, "set", "--dir", "~/src/lc", "--state", "clobbered")
+        msg = str(e.value)
+        assert "~/src/lc matches 2 rows" in msg and "nothing was changed" in msg
+        assert "patch: 101" in msg and "patch: 102" in msg
+        assert path.read_text() == self.ROWS
+
+    def test_patch_number_picks_one_of_them(self, capsys, isolated):
+        path = isolated / "map.yaml"
+        path.write_text(self.ROWS)
+        run(capsys, "set", "--patch", "102", "--dir", "~/src/lc", "--state", "c")
+        rows = cli.load()
+        assert [r["state"] for r in rows] == ["a", "c"]
+
+    def test_shared_branch_refuses(self, capsys, isolated):
+        path = isolated / "map.yaml"
+        path.write_text(self.ROWS)
+        with pytest.raises(SystemExit, match="master matches 2 rows"):
+            run(capsys, "set", "--branch", "master", "--state", "x")
+        assert path.read_text() == self.ROWS
+
+    def test_branch_of_another_dir_is_not_taken(self, capsys, isolated, tmp_path):
+        path = isolated / "map.yaml"
+        path.write_text('- {patch: 101, branch: "fix", dir: "~/src/a", host: "here", state: "a"}\n')
+        run(capsys, "set", "--dir", str(tmp_path / "b"), "--branch", "fix", "--state", "b")
+        rows = cli.load()
+        assert len(rows) == 2 and rows[0]["state"] == "a" and rows[1]["state"] == "b"
+
+    def test_one_match_still_updates(self, capsys, isolated):
+        path = isolated / "map.yaml"
+        path.write_text('- {patch: 101, dir: "~/src/a", host: "here", state: "a"}\n')
+        run(capsys, "set", "--dir", "~/src/a", "--state", "b")
+        assert cli.load()[0]["state"] == "b"
+
+    def test_new_patch_in_a_shared_dir_gets_its_own_row(self, capsys, isolated):
+        path = isolated / "map.yaml"
+        path.write_text('- {patch: 101, dir: "~/src/lc", host: "here", state: "a"}\n')
+        run(capsys, "set", "--dir", "~/src/lc", "--patch", "103", "--state", "b")
+        rows = cli.load()
+        assert [(r["patch"], r["state"]) for r in rows] == [(101, "a"), (103, "b")]
+
+    def test_number_joins_the_unpushed_row_of_its_dir(self, capsys, isolated):
+        path = isolated / "map.yaml"
+        path.write_text('- {patch: "new", dir: "~/src/a", host: "here", state: "a"}\n')
+        run(capsys, "set", "--dir", "~/src/a", "--patch", "104", "--state", "b")
+        rows = cli.load()
+        assert len(rows) == 1 and rows[0]["patch"] == 104

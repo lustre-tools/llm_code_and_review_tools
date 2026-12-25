@@ -10,6 +10,7 @@ takes a lock so concurrent sessions do not clobber each other.
                --state "local, unpushed"
   patchmap set --patch 71234 --state "PS2 in CI"   # row found by patch...
   patchmap set --dir ~/src/x.wt/LU-123-foo --patch 71234   # ...or by dir
+      # a dir or branch that matches several rows is refused, not guessed
   patchmap show [--mine | --session ID | --stale] [--json] [--local]
   patchmap list ...         # the same as show
   patchmap get KEY [--local]   # KEY: patch number, dir, or branch
@@ -252,6 +253,50 @@ def find(rows, *keys):
             if matches(row, key):
                 return row
     return None
+
+
+class Ambiguous(Exception):
+    """A key that names more than one row."""
+
+    def __init__(self, key, rows):
+        super().__init__(key)
+        self.key = key
+        self.rows = rows
+
+
+def select(rows, patch, dir_, branch):
+    """The one row set should update, or None for a new row.
+
+    The keys are tried from the most to the least specific: the patch
+    number, then the worktree, then the branch.  The first that matches
+    decides, and must match exactly one row: many patches share a
+    checkout (~/src/lustre-claude) and a branch name (master), so taking
+    the first of several clobbered another session's row.  A branch
+    match is ignored for a row in another directory than --dir names,
+    and a dir or branch match for a row that already has another patch
+    number than --patch: that is a new patch in the same checkout.
+    Raises Ambiguous when the deciding key matches more than one row.
+    """
+    number = as_patch(patch) if patch and patch != "new" else None
+    for key in (patch, dir_, branch):
+        hits = [r for r in rows if matches(r, key)]
+        if key is branch and dir_:
+            hits = [r for r in hits if not r.get("dir") or r.get("dir") == dir_]
+        if key is not patch and number is not None:
+            hits = [r for r in hits if r.get("patch") in (None, "new", number)]
+        if len(hits) > 1:
+            raise Ambiguous(key, hits)
+        if hits:
+            return hits[0]
+    return None
+
+
+def ambiguous_exit(err):
+    sys.exit(
+        f"patchmap: {err.key} matches {len(err.rows)} rows, so nothing was changed; "
+        "name the row by its patch number, or a --dir no other row has:\n"
+        + "".join(dump_row(r) for r in err.rows)
+    )
 
 
 def git_branch(path):
@@ -580,11 +625,18 @@ def owns(row, sid, app):
 def cmd_set(args):
     dir_ = tilde(args.dir) if args.dir else None
     keys = (args.patch, dir_, args.branch)
-    if find(load(), *keys) is None:
+    try:
+        here = select(load(), *keys)
+    except Ambiguous as err:
+        ambiguous_exit(err)
+    if here is None:
         refuse_remote_row(keys, f"patchmap --on {{host}} set {' '.join(shlex.quote(a) for a in args.argv)}")
     with Locked():
         rows = load()
-        row = find(rows, *keys)
+        try:
+            row = select(rows, *keys)
+        except Ambiguous as err:
+            ambiguous_exit(err)
         if row is None:
             if not (args.dir or (args.patch and args.patch != "new")):
                 sys.exit("patchmap: a new row needs --dir or --patch NNNNN")
