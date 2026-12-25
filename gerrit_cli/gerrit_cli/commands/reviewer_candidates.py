@@ -882,18 +882,6 @@ def cmd_reviewer_candidates(args):
             data["widened_from"] = months
             months = widen_to
             commits, candidates, excluded, unchecked = ranked(months, False)
-        # fb-e751a4940cb0: at --ref HEAD the change's own commit is in
-        # the log, and a file it adds looked as if it had history.
-        own = change_id(message)
-        known = {f for c in commits if not own or c["change_id"] != own
-                 for f in c["files"]}
-        total = len(candidates)
-        if domains:
-            data["email_domains"] = domains
-            data["domain_unchecked"] = unchecked
-        ranked_all = candidates
-        if pool > 0:
-            candidates = candidates[:pool]
         # Read before balancing: a listed maintainer is not held as the
         # gatekeeper.  That is all it changes in the ranking.
         from .maintainers import change_maintainers, mark_maintainers
@@ -902,17 +890,44 @@ def cmd_reviewer_candidates(args):
         if balancing:
             from . import reviewer_load
             asked = reviewer_load.read_asked(asked_path) if asked_path else None
-            if load:
-                if client is None:
-                    client = _cli().GerritCommentsClient()
-                reviewer_load.add_gerrit_load(client, candidates)
-            candidates = reviewer_load.balance(
-                candidates, asked, guess_gatekeeper=not gatekeepers,
-                maintainers=maintainers)
+            if load and client is None:
+                client = _cli().GerritCommentsClient()
             order = "balanced"
             if asked is not None:
                 data["asked_by"] = asked.get("by")
                 data["asked_generated_at"] = asked.get("generated_at")
+
+        def balanced(found):
+            """The pool of ``found``, weighed, held people last."""
+            found = found[:pool] if pool > 0 else found
+            if load:
+                reviewer_load.add_gerrit_load(client, found)
+            return reviewer_load.balance(
+                found, asked, guess_gatekeeper=not gatekeepers,
+                maintainers=maintainers)
+
+        ranked_all = candidates
+        if balancing:
+            candidates = balanced(ranked_all)
+            if widen_to > months and not any(
+                    _free(c) and not c.get("hold") for c in candidates):
+                # fb-16900f4da3f1, fb-e5ea83657960: enough people in the
+                # window, but every one held, so nobody could be asked.
+                data["widened_from"] = months
+                months = widen_to
+                commits, ranked_all, excluded, unchecked = ranked(months, False)
+                candidates = balanced(ranked_all)
+        elif pool > 0:
+            candidates = candidates[:pool]
+        # fb-e751a4940cb0: at --ref HEAD the change's own commit is in
+        # the log, and a file it adds looked as if it had history.
+        own = change_id(message)
+        known = {f for c in commits if not own or c["change_id"] != own
+                 for f in c["files"]}
+        total = len(ranked_all)
+        if domains:
+            data["email_domains"] = domains
+            data["domain_unchecked"] = unchecked
         people = getattr(args, "person", None) or []
         if people:
             # fb-0db49db0e879: a named series reviewer who never touched

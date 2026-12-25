@@ -923,7 +923,8 @@ def add_reviewer_candidates_parser(subparsers):
                         help="Window in months (default: 12)")
     parser.add_argument("--widen-to", type=int, default=36, metavar="MONTHS",
                         help="When the window finds fewer than 3 people not "
-                             "on the change, read this many months instead "
+                             "on the change, or --load/--asked holds everyone "
+                             "it finds, read this many months instead "
                              "and say so in widened_from (default: 36, 0 "
                              "never widens)")
     parser.add_argument("--limit", "-n", type=int, default=10,

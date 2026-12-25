@@ -462,7 +462,7 @@ Argument(name="--thread", description="Only the thread holding this comment id (
                     Argument(name="--repo", description="lustre-release checkout to read history from", default="."),
                     Argument(name="--ref", description="History to read", default="HEAD"),
                     Argument(name="--months", description="Window in months", type="integer", default=12),
-                    Argument(name="--widen-to", description="Months to widen to when the window finds fewer than 3 people not on the change; widened_from then names the first window (0 never widens)", type="integer", default=36),
+                    Argument(name="--widen-to", description="Months to widen to when the window finds fewer than 3 people not on the change, or --load/--asked holds everyone it finds; widened_from then names the first window (0 never widens)", type="integer", default=36),
                     Argument(name="--limit", description="Candidates to list, 0 for all; with --load or --asked, cut after holds are weighed (held people last)", type="integer", default=10),
                     Argument(name="--exclude", description="Name or email to leave out (repeatable)"),
                     Argument(name="--gatekeeper", description="Name or email of the gatekeeper who lands the commits (repeatable). Held as the gatekeeper in every window, marked gatekeeper: true. Any use turns off the guess that holds whoever has a Reviewed-by on 80% of the commits (at least 10). The hold shows with --load or --asked. A gatekeeper, named or guessed, whom MAINTAINERS lists (R or M) for a section that covers the change's files is not held; this only releases a hold"),

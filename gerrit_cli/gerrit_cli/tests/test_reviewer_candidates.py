@@ -308,6 +308,28 @@ def test_too_few_people_widens_the_window_and_says_so(
     assert "widened_from" not in data and data["candidates"] == []
 
 
+def test_everyone_held_widens_the_window(monkeypatch, capsys, repo, tmp_path):
+    """fb-16900f4da3f1, fb-e5ea83657960: enough people in the window, every
+    one held, so eligible was empty and the run widened --months by hand."""
+    path = "lustre/tests/held.c"
+    _commit(repo, path, NEIL, "2025-03-01T00:00:00",
+            reviewers=[("Old Hand", "old@example.com")])
+    _commit(repo, path, NEIL, "2026-09-01T00:00:00",
+            reviewers=[ANDREAS, JIAN])
+    asked = tmp_path / "asks.json"
+    asked.write_text(json.dumps({"by": "test", "people": [
+        {"name": n, "email": e, "asked": 20, "answered": 5, "pending": 10,
+         "asked_14d": 10} for n, e in (NEIL, ANDREAS, JIAN)]}))
+    code, data = _run(monkeypatch, capsys, repo, url=None, paths=[path],
+                      asked=str(asked))
+    assert code == 0
+    assert data["widened_from"] == 12 and data["window_months"] == 36
+    assert data["eligible"] == ["Old Hand"]
+    code, data = _run(monkeypatch, capsys, repo, url=None, paths=[path],
+                      asked=str(asked), widen_to=0)
+    assert "widened_from" not in data and data["eligible"] == []
+
+
 def test_senior_counts_reviews_tree_wide_under_any_alias(repo):
     # Andreas, 2026-11-11: a senior developer has a Reviewed-by on 20+
     # landed commits in 12 months, anywhere in the tree.
