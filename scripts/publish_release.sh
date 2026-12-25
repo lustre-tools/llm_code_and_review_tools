@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Only for the publish job, in a fresh checkout of the request tag.
+# Only for the publish job, in a fresh checkout of the tested commit.
 set -euo pipefail
 
 release_error() {
@@ -7,14 +7,10 @@ release_error() {
     exit 1
 }
 
-version=${GITHUB_REF_NAME#release/}
+version=$RELEASE_VERSION
 tag="v$version"
 ref="refs/tags/$tag"
 request=$(git rev-parse HEAD)
-test "$GITHUB_REF_NAME" = "release/$version" || release_error "Unexpected request tag."
-test "$(git rev-parse "refs/tags/$GITHUB_REF_NAME^{commit}")" = "$request" ||
-    release_error "The request tag moved."
-git merge-base --is-ancestor HEAD origin/main || release_error "Request is outside main."
 
 wheel="dist/llm_code_and_review_tools-$version-py3-none-any.whl"
 wheels=(dist/*.whl)
@@ -24,6 +20,7 @@ for file in "${assets[@]}" dist/notes.md; do
     [[ -s $file ]] || release_error "Missing or empty file: $file"
 done
 
+python3 scripts/release_ci.py --verify
 if git show-ref --verify --quiet "$ref"; then
     # A previous attempt may have pushed successfully before gh failed.
     # Never repurpose a tag belonging to another request or another tree.
@@ -34,12 +31,16 @@ if git show-ref --verify --quiet "$ref"; then
 else
     test "$request" = "$(git rev-parse origin/main)" ||
         release_error "main advanced during the build. Request a new release."
-    python3 scripts/release.py "$version" --prepare > /dev/null
-    git add -- */pyproject.toml */CHANGELOG.md
-    test "$(git write-tree)" = "$RELEASE_TREE" || release_error "The tested tree differs."
     git config user.name 'github-actions[bot]'
     git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-    git commit -m "Release $tag"
+    if [[ $RELEASE_SNAPSHOT == true ]]; then
+        git commit -m "Snapshot $tag"
+        git push origin HEAD:refs/heads/main
+        exit 0
+    fi
+    # Promoting a snapshot can leave every package file unchanged. Record
+    # the public boundary and restart the interval even in that case.
+    git commit --allow-empty -m "Release $tag" -m "Release-Date: $RELEASE_DAY"
     git tag -a "$tag" -m "Release $tag"
     git push --atomic origin HEAD:refs/heads/main "$ref:$ref"
 fi

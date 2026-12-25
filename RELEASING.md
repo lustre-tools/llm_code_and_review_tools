@@ -1,10 +1,14 @@
 # Releasing the tools
 
-A maintainer pushes one **request tag** on the tip of `main`. GitHub
-Actions builds one wheel for the whole toolkit and advances `main` by
-one release commit. The **release tag** points to that commit, so the
-wheel's version inventory matches the sources and changelogs. The request tag stays
-on the original commit.
+The [Release workflow](.github/workflows/release.yml) builds and tests one
+wheel for the whole toolkit. It can run on a schedule or on demand.
+
+| Trigger | Commit on `main` | Tags | Where to get the wheel |
+| --- | --- | --- | --- |
+| Scheduled check with changes | `Snapshot vX.Y.Z` | None | Actions artifact |
+| Run workflow, publish unchecked | `Snapshot vX.Y.Z` | None | Actions artifact |
+| Run workflow, publish checked | `Release vX.Y.Z` | `vX.Y.Z` | GitHub Releases |
+| `make release` | `Release vX.Y.Z` | `release/X.Y.Z` and `vX.Y.Z` | GitHub Releases |
 
 ## One-time setup
 
@@ -12,30 +16,62 @@ on the original commit.
   maintainers using a [tag ruleset](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/available-rules-for-rulesets).
   Protect both `release/*` and `v*` against updates and deletion.
 * The publish job needs `contents: write` and permission to fast-forward
-  `main`, create `v*` tags and publish GitHub Releases. Check branch and
-  tag rules before the first release. If `main` requires a PR or signed
+  `main`. Public releases also need permission to create `v*` tags
+  and publish GitHub Releases. Check branch and tag rules before the
+  first release. If `main` requires a PR or signed
   commits, the default Actions token may be unable to push. Keep those
   protections and arrange an approved release identity before using this
   workflow. Build and tests only have read access.
+* [Manual workflow runs](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/manually-run-a-workflow)
+  are available to repository writers. They bypass the request tag, so
+  review who can run the workflow as well as who can create `release/*`.
 
-## Request a release
+## Schedule snapshots
 
-After merging the changes, from any checkout with Python 3.11 or later:
+In **Settings → Secrets and variables → Actions → Variables**, add the
+repository variable `RELEASE_INTERVAL_DAYS`. Set it to a positive integer
+such as `14`. Unset it or use `0` to disable the schedule. Each fork opts
+in separately. A repository with no release history needs a manual first
+release with an explicit version.
+
+Actions checks `main` daily at 06:17 UTC. The interval counts UTC calendar
+days since the latest snapshot or public release commit. A release on
+January 20 makes the next 14-day check eligible on February 3. If there
+are no package changes, the check succeeds without building or advancing
+the date. It checks again the next day. A failed build also leaves the
+date alone. Only a successful push to `main` starts a new interval.
+
+Download a snapshot from the successful run's **Artifacts → release**.
+[Actions artifacts](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/download-workflow-artifacts)
+expire. The version history and changelogs stay in Git.
+
+## Release on demand
+
+Both manual paths ignore the interval. Under **Actions → Release → Run
+workflow**, select `main`. Leave `version` blank to compute the bundle
+version or supply `X.Y.Z`. Enter space-separated major steps such as
+`lreview:major jira-tool:major` in `steps`. Publishing is enabled by
+default. Clear `publish` to create a snapshot. Select `dry_run` to print
+the plan in the preparation log without building or writing anything.
+
+To publish from the command line after merging, run one of these
+commands in a checkout with Python 3.11 or later.
 
 ```bash
 make release                          # every changed tool: one minor step
+make release VERSION=1.0.0            # choose the bundle version
 make release STEPS="lreview:major"    # lreview: major, the rest: minor
 ```
 
-It fetches, previews the release of `origin/main` in a scratch worktree
+`make release` fetches, previews `origin/main` in a scratch worktree
 (your checkout and branch are not touched), asks, then pushes the
 annotated request tag `release/X.Y.Z` with the major steps in its
-message. The bundle version is the latest `vX.Y.Z` moved one minor step,
-or one major step if a tool takes one (`VERSION=X.Y.Z` to choose
-another). Answer no, change `STEPS`, and run it again until the preview
-is right.
+message. With package changes the bundle version advances one minor
+step from the last snapshot or public release, or one major step if a
+tool takes one. Use `VERSION=X.Y.Z` to override it. Answer no, change
+`STEPS`, and run it again until the preview is right.
 
-By hand, the same is:
+These commands preview a major step on HEAD and request it on `origin/main`.
 
 ```bash
 make release-preview VERSION=2.0.0 STEPS="lreview:major"   # previews HEAD
@@ -48,6 +84,16 @@ git push origin refs/tags/release/2.0.0
 A bundle version such as `0.8.0` may contain `jira-tool 0.8.0`,
 `gerrit-cli 0.8.0` and `lreview 0.7.0` (unchanged). Use the package
 version for compatibility checks.
+
+### Publish a snapshot
+
+If no package changed since the latest snapshot, `make release` or a
+manual public run with a blank version promotes that version. A higher
+bundle version is also allowed. CI rebuilds and tests the wheel and
+records a public release commit even if the tree is unchanged. No tool
+gets a second version bump or changelog entry. With new package changes
+the bundle version must advance. Public notes include the changes from
+every snapshot since the previous public release, plus any new changes.
 
 ## Package versions and changelogs
 
@@ -66,9 +112,13 @@ package metadata. A package added after the first release keeps the
 initial version declared in its own `pyproject.toml`. Directories with
 only test configuration, including `patch_shepherd`, have no package.
 
-Subsequent releases compare each package directory with the latest
-reachable `vX.Y.Z` tag. The comparison includes tests, docs and packaging
-files and skips the generated `CHANGELOG.md`. A change confined to
+Subsequent releases compare each package directory with the most recent
+snapshot or public release. CI follows the bot's `Snapshot vX.Y.Z` and
+`Release vX.Y.Z` commits on the first-parent history of `main` back to
+the latest reachable release tag. A fork that inherited the upstream
+release commit can start from it even if the tag is absent.
+The comparison includes tests, docs and packaging files and skips
+the generated `CHANGELOG.md`. A change confined to
 `llm_tool_common` advances only that package. A change to a shared public
 interface may also require adapting callers and updating their dependency
 constraints. Review these together before tagging.
@@ -91,8 +141,8 @@ markers:
   to `pyproject.toml` between releases.
 * **Minor, per release.** A release takes every changed package one
   minor step, `0.7.5` to `0.8.0`. Released versions end in `.0`.
-* **Major, when the maintainer says so**, in the request tag's message,
-  one line each:
+* **Major, when the maintainer says so**, in the manual workflow's
+  `steps` field or in the request tag's message, one line each:
 
 ```
 Release 2.0.0
@@ -101,12 +151,11 @@ lreview: major
 ```
 
 A name that is not a package changed since the previous release stops
-the release. The tag must be annotated (`git tag -a`).
+the release. A request tag must be annotated (`git tag -a`).
 
-Merge
-commits are omitted from the notes. When the net diff of a package is
-empty, its version and changelog stay unchanged. A release with no package
-changes stops before publication. Leave version lines and changelogs
+Merge commits are omitted from the notes. When the net diff of a package is
+empty, its version and changelog stay unchanged. A public release needs
+package changes or an unpublished snapshot. Leave version lines and changelogs
 alone in ordinary PRs.
 
 A wheel reports its packages' release versions. A checkout reports the
@@ -114,21 +163,22 @@ release plus its commits as above, `--version` with the commit it runs.
 
 ## What the workflow publishes
 
-The [release workflow](.github/workflows/release.yml) prepares versions
-and notes, then rebuilds the complete toolkit from the staged Git tree.
+The workflow prepares versions and notes, then rebuilds the complete
+toolkit from the staged Git tree.
 Even a release changing only Jira includes all commands, their package
 data and the shared code. The build needs no earlier release downloads.
 CI installs the wheel, runs `pip check`, compares the embedded inventory
 and every command's `--version` with the prepared projects, and runs
 `make unit-test`. The publish job verifies checksums, regenerates the
 release files in a fresh checkout and compares its Git tree ID with the
-tested tree. It pushes the release commit and annotated tag
+tested tree. For a snapshot it pushes only the commit. For a public
+release it pushes the release commit and annotated tag
 [atomically](https://git-scm.com/docs/git-push#Documentation/git-push.txt---atomic).
 It then publishes one GitHub Release with per-tool notes and three assets.
 There is no PyPI upload.
 
 * `llm_code_and_review_tools-1.0.0-py3-none-any.whl` installs the complete
-  toolkit. Its version comes from `release/1.0.0`.
+  toolkit. Its version is the bundle version.
 * `versions.json` is the same inventory embedded in the wheel. Its
   `release` field identifies the bundle and `tools` maps each distribution
   name to its individual version.
@@ -154,9 +204,10 @@ External agents and review prompts for `lreview` still require setup.
 
 ## Recovery
 
-* If `main` advances during the build, or the Git server refuses either
-  update, neither ref is published by that push. For a changed tip, use
-  a fresh request number after checking the new commits.
+* All three triggers share the same concurrency group. If `main` advances
+  during the build, the push fails without overwriting the new commit.
+  Start a fresh run on the new tip or wait for the next scheduled check.
+  When using request tags, use a fresh request number.
 * For a transient failure, rerun the workflow from the Actions page.
   If the final tag already exists, the workflow verifies its parent,
   tree and membership in `main` before resuming the GitHub upload.

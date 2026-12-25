@@ -1,9 +1,10 @@
-"""Exercise the tag workflow against real histories and a local bare remote."""
+"""Exercise releases against real histories and a local bare remote."""
 
 import os
 import subprocess
 import sys
 import tomllib
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -179,7 +180,7 @@ def test_numeric_tag_order(repo):
     git("tag", "v1.11.0-dev")
     with pytest.raises(ValueError, match="newer than v1.10.0"):
         release.plan("1.9.10")
-    assert release.previous_release("1.10.1") == "v1.10.0"
+    assert release.history()[0].ref == "v1.10.0"
 
 
 def test_preview_ignores_local_edits_and_prepare_leaves_them_alone(repo):
@@ -300,36 +301,66 @@ def test_wheel_rejects_duplicate_commands(repo, tmp_path):
         release_wheel.stage(tmp_path, "1.0.0")
 
 
+def build(tmp_path, monkeypatch):
+    """Run the actual Actions preparation, then start with a clean index."""
+    outputs = tmp_path / "outputs"
+    outputs.write_text("")
+    monkeypatch.setenv("GITHUB_OUTPUT", str(outputs))
+    result = subprocess.run([sys.executable, "scripts/release_ci.py"],
+                            capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    fields = dict(line.split("=", 1) for line in outputs.read_text().splitlines())
+    if not fields:
+        assert git("status", "--porcelain") == ""
+        return result.stdout
+    for key, value in fields.items():
+        monkeypatch.setenv(f"RELEASE_{key.upper()}", value)
+    assert git("write-tree") == fields["tree"]
+    git("restore", "--source=HEAD", "--worktree", "--staged", ".")
+    for old in Path("dist").glob("*.whl"):
+        old.unlink()
+    for name in (f"llm_code_and_review_tools-{fields['version']}-py3-none-any.whl",
+                 "versions.json", "SHA256SUMS"):
+        (Path("dist") / name).write_text("artifact")
+    return result.stdout
+
+
 @pytest.fixture
-def publication(repo, tmp_path, monkeypatch):
+def workflow(repo, tmp_path, monkeypatch):
     scripts = Path(release.__file__).parent
     Path("scripts").mkdir()
-    Path("scripts/release.py").write_text(Path(release.__file__).read_text())
-    Path(".gitignore").write_text("dist/\n")
+    for name in ("release.py", "release_ci.py"):
+        (Path("scripts") / name).write_text((scripts / name).read_text())
+    Path(".gitignore").write_text("dist/\n__pycache__/\n")
     commit("release automation")
-    git("tag", "-a", "release/1.0.0", "-m", "request")
     remote = tmp_path / "origin.git"
     git("clone", "--bare", "-q", ".", remote)
     git("remote", "add", "origin", remote)
     git("fetch", "-q", "origin")
-    git("switch", "--detach", "-q", "release/1.0.0")
-    request = git("rev-parse", "HEAD")
-    prepare("1.0.0")
-    git("add", "-A")
-    monkeypatch.setenv("RELEASE_TREE", git("write-tree"))
-    git("restore", "--source=HEAD", "--worktree", "--staged", ".")
-    monkeypatch.setenv("GITHUB_REF_NAME", "release/1.0.0")
-    Path("dist").mkdir()
-    for name in ("llm_code_and_review_tools-1.0.0-py3-none-any.whl", "versions.json",
-                 "SHA256SUMS", "notes.md"):
-        (Path("dist") / name).write_text("artifact")
+    monkeypatch.setenv("GITHUB_REF", "refs/heads/main")
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "workflow_dispatch")
+    for key in ("INPUT_VERSION", "INPUT_STEPS", "INPUT_DRY_RUN", "RELEASE_INTERVAL_DAYS"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("INPUT_PUBLISH", "true")
     # The interpreter running pytest may only be installed as python3.11.
     (tmp_path / "python3").symlink_to(sys.executable)
     monkeypatch.setenv("PATH", os.pathsep.join([str(tmp_path), os.environ["PATH"]]))
     gh = tmp_path / "gh"
     gh.write_text('#!/bin/sh\nexit 1\n')
     gh.chmod(0o755)
-    return ["bash", scripts / "publish_release.sh"], request, remote, gh
+    return ["bash", scripts / "publish_release.sh"], remote, gh
+
+
+@pytest.fixture
+def publication(workflow, tmp_path, monkeypatch):
+    publish, remote, gh = workflow
+    git("tag", "-a", "release/1.0.0", "-m", "request")
+    git("push", "-q", "origin", "release/1.0.0")
+    git("switch", "--detach", "-q", "release/1.0.0")
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "push")
+    monkeypatch.setenv("GITHUB_REF", "refs/tags/release/1.0.0")
+    build(tmp_path, monkeypatch)
+    return publish, git("rev-parse", "HEAD"), remote, gh
 
 
 def test_extra_wheel_stops_publication_before_push(publication):
@@ -377,7 +408,9 @@ def test_publish_resumes_after_upload_failure_without_moving_tags(publication, m
     assert git("rev-parse", "origin/main") == final
     assert git("rev-parse", "release/1.0.0^{commit}") == request
     gh.write_text('#!/bin/sh\n[ "$2" = view ] && echo false\n')
+    git("restore", "--source=HEAD", "--worktree", "--staged", ".")
     subprocess.run(publish, check=True)
+    git("restore", "--source=HEAD", "--worktree", "--staged", ".")
     monkeypatch.setenv("RELEASE_TREE", "different")
     assert subprocess.run(publish).returncode != 0
 
@@ -432,3 +465,153 @@ def test_request_release_pushes_nothing_unless_confirmed(requester):
     assert result.returncode != 0 and "alpha 0.8.0" in result.stdout
     assert git("--git-dir", remote, "tag", "--list", "release/1.1.0") == ""
     assert git("tag", "--list", "release/*") == ""
+
+
+def test_request_can_choose_the_bundle_version_before_the_interval(requester):
+    run, remote = requester
+    result = run("y\n", VERSION="4.2.0", RELEASE_INTERVAL_DAYS="30")
+    assert result.returncode == 0, result.stderr
+    assert "alpha 0.8.0" in result.stdout
+    assert git("--git-dir", remote, "cat-file", "-t", "release/4.2.0") == "tag"
+
+
+def test_interval_counts_utc_days_across_months_even_without_fork_tags(repo, monkeypatch):
+    with monkeypatch.context() as m:
+        m.setenv("GIT_COMMITTER_DATE", "2026-01-31T23:40:00Z")
+        m.setenv("GIT_COMMITTER_EMAIL", release.BOT_EMAIL)
+        released("0.7.0")
+    git("tag", "-d", "v0.7.0")
+    commit_day = datetime(2026, 1, 31).date()
+    assert release.next_version({}) == "0.8.0"
+    assert not release.due("14", commit_day + timedelta(days=13))
+    assert release.due("14", commit_day + timedelta(days=14))
+    for interval in ("", "0"):
+        assert not release.due(interval, commit_day + timedelta(days=30))
+    for interval in ("-1", "3.5", "weekly"):
+        with pytest.raises(ValueError, match="RELEASE_INTERVAL_DAYS"):
+            release.due(interval, commit_day)
+
+
+@pytest.fixture
+def scheduled(workflow, monkeypatch):
+    with monkeypatch.context() as m:
+        m.setenv("GIT_COMMITTER_DATE", "2020-01-31T23:40:00Z")
+        released("0.7.0")
+    git("push", "-q", "--tags", "origin", "main")
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "schedule")
+    monkeypatch.setenv("RELEASE_INTERVAL_DAYS", "14")
+    return workflow
+
+
+def update_main(name, text):
+    Path(f"{name}/cli.py").write_text(text)
+    commit(f"{name}: {text}")
+    git("push", "-q", "origin", "main")
+
+
+def test_schedule_skips_no_changes_then_publishes_only_a_commit(scheduled, tmp_path, monkeypatch):
+    publish, remote, _ = scheduled
+    assert "no packages changed" in build(tmp_path, monkeypatch)
+    assert not Path("dist").exists()
+    update_main("alpha", "something new")
+    # An unrelated request must never supply the scheduled major steps.
+    git("tag", "-a", "release/0.8.0", "-m", "alpha: major")
+    assert "alpha 0.8.0" in build(tmp_path, monkeypatch)
+    subprocess.run(publish, check=True)
+    assert git("--git-dir", remote, "tag") == "v0.7.0"
+    assert git("--git-dir", remote, "log", "-1", "--format=%s", "main") == "Snapshot v0.8.0"
+    assert release.history()[0].snapshot
+    assert git("diff", "--name-only", "HEAD^", "HEAD").splitlines() == [
+        "alpha/CHANGELOG.md", "alpha/pyproject.toml"]
+    assert "not due yet" in build(tmp_path, monkeypatch)
+
+
+def test_dispatch_rolls_up_snapshots_once_and_resets_timer(scheduled, tmp_path, monkeypatch):
+    publish, remote, gh = scheduled
+    today = datetime.now(timezone.utc).date()
+    for age, change in [(20, "first change (#10)"), (5, "second change (#15)")]:
+        update_main("alpha", change)
+        assert "alpha 0." in build(tmp_path, monkeypatch)
+        with monkeypatch.context() as m:
+            day = today - timedelta(days=age)
+            m.setenv("GIT_COMMITTER_DATE", f"{day}T12:00:00Z")
+            subprocess.run(publish, check=True)
+    assert "first change" not in Path("dist/notes.md").read_text()
+    update_main("beta", "manual major")
+    with pytest.raises(ValueError, match="newer than v0.9.0"):
+        release.plan("0.9.0")
+    assert release.next_version({}) == "0.10.0"
+    assert not release.due("14", today)
+    assert release.due("14", today + timedelta(days=9))
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "workflow_dispatch")
+    monkeypatch.setenv("INPUT_VERSION", "3.0.0")
+    monkeypatch.setenv("INPUT_STEPS", "beta:major")
+    monkeypatch.setenv("INPUT_DRY_RUN", "true")
+    preview = build(tmp_path, monkeypatch)
+    assert not (tmp_path / "outputs").read_text()
+    assert "Release v3.0.0" in preview and "beta 1.0.0" in preview
+    assert "alpha 0.8.0" in preview and "alpha 0.9.0" in preview
+    assert preview.count("first change") == preview.count("second change") == 1
+    assert "/pull/10" in preview and "/pull/15" in preview
+    monkeypatch.setenv("INPUT_DRY_RUN", "false")
+    assert build(tmp_path, monkeypatch) == preview
+    gh.write_text('#!/bin/sh\n[ "$2" = create ] && [ "$3" = v3.0.0 ]\n')
+    subprocess.run(publish, check=True)
+    assert git("--git-dir", remote, "rev-parse", "v3.0.0^{commit}") == git("rev-parse", "HEAD")
+    assert git("diff", "--name-only", "HEAD^", "HEAD", "--", "alpha") == ""
+    assert release.next_version({}) == "3.1.0"
+    assert not release.due("14", today + timedelta(days=9))
+    update_main("alpha", "next cycle")
+    notes = release.plan("3.1.0")[1]
+    assert "first change" not in notes and "manual major" not in notes
+    assert "alpha 0.10.0" in notes and "next cycle" in notes
+
+
+def test_manual_snapshot_and_tag_promotion_without_second_bump(scheduled, tmp_path, monkeypatch):
+    publish, remote, gh = scheduled
+    update_main("alpha", "feature")
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "workflow_dispatch")
+    monkeypatch.setenv("INPUT_PUBLISH", "false")
+    monkeypatch.setenv("INPUT_VERSION", "1.0.0")
+    assert "Snapshot v1.0.0" in build(tmp_path, monkeypatch)
+    subprocess.run(publish, check=True)
+    assert git("--git-dir", remote, "tag") == "v0.7.0"
+    assert release.next_version({}) == "1.0.0"
+    assert release.plan("2.0.0")[0] == {}
+    with pytest.raises(ValueError, match="newer than v1.0.0"):
+        release.plan("0.9.0")
+    with pytest.raises(release.NoChanges):
+        release.plan("1.1.0", snapshot=True)
+    git("tag", "-a", "release/1.0.0", "-m", "request")
+    git("push", "-q", "origin", "release/1.0.0")
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "push")
+    monkeypatch.setenv("GITHUB_REF", "refs/tags/release/1.0.0")
+    assert "alpha 0.8.0" in build(tmp_path, monkeypatch)
+    gh.write_text('#!/bin/sh\n[ "$2" = create ] && [ "$3" = v1.0.0 ]\n')
+    subprocess.run(publish, check=True)
+    assert git("rev-parse", "v1.0.0^{tree}") == git("rev-parse", "HEAD^1^{tree}")
+    assert Path("alpha/CHANGELOG.md").read_text().count("feature") == 1
+    with pytest.raises(release.NoChanges):
+        release.plan("1.1.0")
+
+
+def test_dispatch_rejects_non_main_and_invalid_steps(workflow, monkeypatch):
+    for ref, steps, message in [("refs/heads/topic", "", "on main"),
+                                ("refs/heads/main", "alpha:minor", "PACKAGE:major")]:
+        monkeypatch.setenv("GITHUB_REF", ref)
+        monkeypatch.setenv("INPUT_STEPS", steps)
+        result = subprocess.run([sys.executable, "scripts/release_ci.py"],
+                                capture_output=True, text=True)
+        assert result.returncode != 0 and message in result.stderr
+        assert git("status", "--porcelain") == ""
+
+
+def test_schedule_does_not_push_a_different_tree_or_notes(scheduled, tmp_path, monkeypatch):
+    publish, remote, _ = scheduled
+    update_main("alpha", "scheduled change")
+    build(tmp_path, monkeypatch)
+    Path("dist/notes.md").write_text("wrong notes")
+    result = subprocess.run(publish, text=True, capture_output=True)
+    assert result.returncode != 0 and "differs from the tested build" in result.stderr
+    assert git("--git-dir", remote, "rev-parse", "main") == git("rev-parse", "HEAD")
+    assert git("--git-dir", remote, "tag") == "v0.7.0"

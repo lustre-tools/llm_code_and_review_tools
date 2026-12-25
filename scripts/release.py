@@ -6,7 +6,8 @@ import functools
 import re
 import subprocess
 import tomllib
-from datetime import date
+from dataclasses import dataclass
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 
@@ -17,10 +18,10 @@ def git(*args: str, raw: bool = False) -> str:
 
 NUMBER = r"(?:0|[1-9][0-9]*)"
 VERSION = re.compile(rf"{NUMBER}\.{NUMBER}\.{NUMBER}")
-# Commits carry no version marker. In a checkout each commit to a tool
+# Ordinary commits carry no version marker. Each commit to a tool
 # counts as a patch step (llm_tool_common.version); a release is a minor
 # step for every changed package. A major step is the maintainer's call:
-# one "<package>: major" line each in the request tag's message.
+# named in the request tag's message or the manual workflow inputs.
 MINOR, MAJOR = 2, 3
 STEP_LINE = re.compile(r"^\s*([A-Za-z0-9][\w.-]*):\s*major\s*$", re.M | re.I)
 
@@ -35,6 +36,18 @@ CONVENTIONAL = re.compile(
 
 # Start above every shared 0.6.x build already reported to telemetry.
 FIRST_TOOL_VERSION = "0.7.0"
+BOT_EMAIL = "41898282+github-actions[bot]@users.noreply.github.com"
+
+
+class NoChanges(ValueError):
+    """A scheduled check with no work is a successful skip."""
+
+
+@dataclass(frozen=True)
+class Release:
+    ref: str
+    version: str
+    snapshot: bool = False
 
 
 def numbers(version: str) -> tuple[int, ...]:
@@ -43,34 +56,62 @@ def numbers(version: str) -> tuple[int, ...]:
     return tuple(map(int, version.split(".")))
 
 
-def latest_release() -> str | None:
+def history() -> list[Release]:
+    """Newest first, stopping at the last public release on this branch."""
     if git("rev-parse", "--is-shallow-repository") != "false":
         raise ValueError("fetch the full history and tags before releasing")
     tags = git("tag", "--merged", "HEAD", "--list", "v*").splitlines()
-    return max((tag for tag in tags if VERSION.fullmatch(tag[1:])),
-               key=lambda tag: numbers(tag[1:]), default=None)
+    tag = max((tag for tag in tags if VERSION.fullmatch(tag[1:])),
+              key=lambda tag: numbers(tag[1:]), default=None)
+    # Forks can have the upstream release commit without its tag. Only
+    # recognize the bot's own subjects on the first-parent chain of main.
+    log = git("log", "--first-parent", "--format=%H%x00%ce%x00%s", "-E",
+              r"--grep=^(Release|Snapshot) v[0-9]+\.[0-9]+\.[0-9]+$",
+              f"{tag}..HEAD" if tag else "HEAD")
+    releases = []
+    for line in log.splitlines():
+        sha, email, subject = line.split("\0")
+        match = re.fullmatch(rf"(Release|Snapshot) v({VERSION.pattern})", subject)
+        if not match:
+            continue
+        if email != BOT_EMAIL:
+            if match[1] == "Release":
+                raise ValueError(f"{subject} found in history, check for missing release tags")
+            continue
+        releases.append(Release(sha, match[2], match[1] == "Snapshot"))
+        if not releases[-1].snapshot:
+            return releases
+    if tag:
+        releases.append(Release(tag, tag[1:]))
+    return releases
 
 
-def next_version(steps: dict[str, int]) -> str:
-    """A minor step, or a major one if a package in it takes one."""
-    previous = latest_release()
-    if not previous:
+def due(interval: str, today: date) -> bool:
+    """Count calendar days in UTC from the last successful push to main."""
+    if interval in ("", "0"):
+        return False
+    if not re.fullmatch(r"[1-9][0-9]*", interval):
+        raise ValueError("RELEASE_INTERVAL_DAYS must be a positive integer or 0")
+    releases = history()
+    if not releases:
+        raise ValueError("make the first release manually before scheduling snapshots")
+    timestamp = int(git("log", "-1", "--format=%ct", releases[0].ref))
+    last = datetime.fromtimestamp(timestamp, timezone.utc).date()
+    return (today - last).days >= int(interval)
+
+
+def next_version(steps: dict[str, int], *, snapshot: bool = False) -> str:
+    """Promote an unchanged snapshot, otherwise take the biggest step."""
+    releases = history()
+    if not releases:
         raise ValueError("no previous release: give the version")
-    return increment(previous[1:], max(steps.values(), default=MINOR))
-
-
-def previous_release(version: str) -> str | None:
-    target = numbers(version)
-    previous = latest_release()
-    # A clone without tags must never replay the initial migration.
-    if not previous:
-        last = git("log", "--first-parent", "-1", "--format=%s", "-E",
-                   r"--grep=^Release v[0-9]+\.[0-9]+\.[0-9]+$", "HEAD")
-        if last.startswith("Release v"):
-            raise ValueError(f"{last} found in history, check for missing release tags")
-    if previous and target <= numbers(previous[1:]):
-        raise ValueError(f"v{version} must be newer than {previous}")
-    return previous
+    last = releases[0]
+    if last.snapshot and not snapshot and not steps:
+        paths = [str(path.parent) for path in projects("HEAD")]
+        if not git("diff", "--name-only", last.ref, "HEAD", "--", *paths,
+                   ":(exclude,glob)*/CHANGELOG.md"):
+            return last.version
+    return increment(last.version, max(steps.values(), default=MINOR))
 
 
 def projects(ref: str) -> dict[Path, dict]:
@@ -89,6 +130,13 @@ def projects(ref: str) -> dict[Path, dict]:
 def parse_steps(text: str) -> dict[str, int]:
     """The "<package>: major" lines of a request tag message."""
     return {name: MAJOR for name in STEP_LINE.findall(text)}
+
+
+def explicit_steps(steps: list[str]) -> dict[str, int]:
+    parsed = parse_steps("\n".join(steps))
+    if len(parsed) != len(steps):
+        raise ValueError(f"expected PACKAGE:major, got {steps}")
+    return parsed
 
 
 def requested_steps(version: str) -> dict[str, int]:
@@ -164,15 +212,41 @@ def changelog(path: Path, name: str, heading: str, entries: list[str]) -> str:
     return f"{original[:index].rstrip()}\n\n{section}\n\n{original[index:]}".rstrip() + "\n"
 
 
-def plan(version: str, steps: dict[str, int] | None = None) -> tuple[dict[Path, str], str]:
-    """steps: package name -> MAJOR; default: what the request tag names."""
-    previous = previous_release(version)
-    steps = requested_steps(version) if steps is None else steps
+def snapshot_notes(ref: str) -> list[str]:
+    """Read exactly the sections this snapshot prepended, including PR links."""
+    notes = []
+    logs = git("diff", "--name-only", f"{ref}^", ref, "--", "*/CHANGELOG.md")
+    for log in logs.splitlines():
+        project = Path(log).with_name("pyproject.toml")
+        name = tomllib.loads(git("show", f"{ref}:{project}"))["project"]["name"]
+        text = git("show", f"{ref}:{log}")
+        sections = re.split(r"^## ", text, maxsplit=2, flags=re.M)
+        if len(sections) < 2:
+            raise ValueError(f"missing release section in {ref}:{log}")
+        notes.append(f"## {name} {sections[1].rstrip()}")
+    return notes
+
+
+def plan(version: str, steps: dict[str, int] | None = None, *,
+         snapshot: bool = False, day: date | None = None) -> tuple[dict[Path, str], str]:
+    """Version from the last commit. Public notes also include pending snapshots."""
+    target = numbers(version)
+    releases = history()
+    last = releases[0] if releases else None
+    previous = last.ref if last else None
+    pending = last is not None and last.snapshot and not snapshot
+    if last and (target < numbers(last.version) or (version == last.version and not pending)):
+        raise ValueError(f"v{version} must be newer than v{last.version}")
+    if steps is None:
+        steps = {} if snapshot else requested_steps(version)
+    if day is None and not snapshot:
+        tagged = git("for-each-ref", "--format=%(creatordate:short)",
+                     f"refs/tags/release/{version}")
+        if tagged:
+            day = date.fromisoformat(tagged)
+    day = day or datetime.now(timezone.utc).date()
     unused = set(steps)
     old = projects(previous) if previous else {}
-    # The request tag supplies a stable date even if a failed job runs tomorrow.
-    day = git("for-each-ref", "--format=%(creatordate:short)",
-              f"refs/tags/release/{version}") or date.today().isoformat()
     edits = {}
     notes = []
     for path, project in projects("HEAD").items():
@@ -191,7 +265,7 @@ def plan(version: str, steps: dict[str, int] | None = None) -> tuple[dict[Path, 
         else:
             # A package joining later keeps its declared version.
             new = current
-            entries = [f"- First tagged release. {project.get('description', '')}".rstrip()]
+            entries = [f"- First release. {project.get('description', '')}".rstrip()]
             if not previous:
                 new = max(current, FIRST_TOOL_VERSION, key=numbers)
                 # Each package joined the shared version at a different point.
@@ -199,8 +273,7 @@ def plan(version: str, steps: dict[str, int] | None = None) -> tuple[dict[Path, 
                 shared = git("log", "-1", "--format=%H", f'-Sversion = "{current}"',
                              "HEAD", "--", str(path))
                 if shared:
-                    pending = changes(path.parent, shared)
-                    entries.extend(pending)
+                    entries.extend(changes(path.parent, shared))
 
         if new != current:
             source = git("show", f"HEAD:{path}", raw=True)
@@ -211,10 +284,16 @@ def plan(version: str, steps: dict[str, int] | None = None) -> tuple[dict[Path, 
             edits[path] = text
         edits[log] = changelog(log, name, f"## {new} - {day}", entries)
         notes.append("\n".join([f"## {name} {new}", "", *entries]))
-    if not edits:
-        raise ValueError("no packages changed since the previous release")
     if previous and unused:
         raise ValueError(f"no changes to release in {', '.join(sorted(unused))}")
+    if pending:
+        if edits and version == last.version:
+            raise ValueError(f"new package changes require a version newer than v{last.version}")
+        for item in releases:
+            if item.snapshot:
+                notes.extend(snapshot_notes(item.ref))
+    if not notes:
+        raise NoChanges("no packages changed since the previous release")
     return edits, "\n\n".join(notes)
 
 
@@ -231,12 +310,7 @@ def main() -> None:
             raise ValueError("run from the repository root")
         if args.prepare and git("status", "--porcelain"):
             raise ValueError("prepare requires a clean checkout")
-        steps = None
-        if args.step is not None:
-            text = "\n".join(args.step)
-            steps = parse_steps(text)
-            if len(steps) != len(args.step):
-                raise ValueError(f"expected PACKAGE:major, got {args.step}")
+        steps = explicit_steps(args.step) if args.step else None
         if args.next:
             print(next_version(steps or {}))
             return
