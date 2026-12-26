@@ -831,6 +831,22 @@ class TestPosting:
             again = post_results(posted_dir, prefix="")
         assert again[0].status == "skipped"
 
+    def test_reported_post_is_what_is_posted(self, posted_dir):
+        """The held-back findings and the verdict line are the same in
+        the reported post and in the real one."""
+        from lreview.poster import gerrit_post
+        entry = load_summary(posted_dir)["64086"]
+        expected = gerrit_post(posted_dir, entry)
+        assert expected["message"].endswith(
+            "VM validation: 1 confirmed, 1 refuted (not posted).")
+        reviewer = _reviewer()
+        p_rev, p_client = _patched(reviewer)
+        with p_rev, p_client:
+            post_results(posted_dir, prefix="")
+        kwargs = reviewer.post_review.call_args[1]
+        assert kwargs["message"] == expected["message"]
+        assert kwargs["comments"] == expected["comments"]
+
     def test_dry_run_reports_held(self, posted_dir):
         outcomes = post_results(posted_dir, dry_run=True)
         assert "1 finding(s) held back" in outcomes[0].detail
@@ -1190,6 +1206,60 @@ class TestCmdValidate:
         assert "64086" not in summary
         assert posted == []
         assert "Post with" not in capsys.readouterr().out
+
+    def test_verdicts_rewrite_the_reported_post(self, tmp_path,
+                                                monkeypatch):
+        """A review of lreview's own that reported its Gerrit post gets
+        the post written again with the verdicts applied."""
+        from lreview import cli
+        import subprocess
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        subprocess.run(["git", "init", "-q", str(repo)], check=True)
+        results = tmp_path / "results"
+        results.mkdir()
+        (results / "gerrit-review-64086_ps2.json").write_text(json.dumps(
+            {"message": "m", "comments": {"a.c": [{"line": 1,
+                                                   "message": "x"}]}}))
+        (results / "gerrit-post-64086_ps2.json").write_text("old")
+        entry = {"number": 64086, "patchset": 2, "sha": "c" * 40,
+                 "subject": "s", "base_url": "https://gerrit.invalid",
+                 "provider": "gerrit", "status": "findings",
+                 "json": "gerrit-review-64086_ps2.json", "findings": 1,
+                 "mode": "full", "posted": False,
+                 "post": "gerrit-post-64086_ps2.json"}
+        (results / "summary.json").write_text(json.dumps({"64086": entry}))
+        record = {"status": "done", "json": "validation-64086.json",
+                  "counts": {"confirmed": 1}, "error": None,
+                  "posted": False}
+        monkeypatch.setattr(cli, "_validation_target",
+                            lambda cfg, entry, item, drafts=False: (
+                                _change(), None, {}, "64086_ps2", False,
+                                None))
+        monkeypatch.setattr(cli, "validate_config",
+                            lambda args: v.ValidateConfig())
+        monkeypatch.setattr("lreview.runner.prepare_worktree",
+                            lambda cfg, change: tmp_path)
+        monkeypatch.setattr("lreview.worktree.remove_worktree",
+                            lambda repo, path: None)
+        monkeypatch.setattr("lreview.validate.validate_change",
+                            lambda cfg, *a, **k: record)
+        monkeypatch.setattr("lreview.validate.publish_validation",
+                            lambda *a: None)
+        seen = []
+        monkeypatch.setattr(
+            "lreview.poster.gerrit_post",
+            lambda results_dir, e: seen.append(e["validation"]) or {
+                "message": "with verdicts", "comments": {}})
+        args = build_parser().parse_args(
+            ["validate", "64086", "--repo", str(repo),
+             "--results-dir", str(results)])
+        assert cli.cmd_validate(args) == 0
+        assert seen == [record]
+        assert json.loads((results / "gerrit-post-64086_ps2.json")
+                          .read_text())["message"] == "with verdicts"
+        summary = json.loads((results / "summary.json").read_text())
+        assert summary["64086"]["post"] == "gerrit-post-64086_ps2.json"
 
 
 class TestPostReports:

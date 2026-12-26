@@ -638,6 +638,23 @@ class TestRunBatch:
         assert summary["102"]["markdown"] == "markdown/102_change_102_ps1.md"
         assert summary["103"]["error"] == "claude exited 3"
         assert summary["101"]["run"] == f"runs/{config.run_id}"
+        # The Gerrit post `lreview post` would send, for a program
+        # that posts the review itself; only findings and clean get one
+        from lreview.poster import gerrit_post
+        assert summary["101"]["post"] == "gerrit-post-101_ps1.json"
+        assert json.loads((config.results_dir / "gerrit-post-101_ps1.json")
+                          .read_text()) == {
+            "message": REVIEW_SPEC["message"],
+            "comments": REVIEW_SPEC["comments"]}
+        assert json.loads((config.results_dir / summary["102"]["post"])
+                          .read_text()) == {
+            "message": "Looks good: the review found no issues in ps1.",
+            "comments": {}}
+        assert gerrit_post(config.results_dir, summary["102"]) == \
+            json.loads((config.results_dir / "gerrit-post-102_ps1.json")
+                       .read_text())
+        assert "post" not in summary["103"]
+        assert "post" not in summary["104"]
 
     def test_concurrent_runs_keep_their_own_results(
             self, repo, tmp_path, stub_claude, monkeypatch):
@@ -1216,6 +1233,10 @@ class TestRunBatch:
         assert md.read_text().startswith(
             "# feat/my-branch — local subject")
         assert summary[slug]["markdown"] == f"markdown/{md.name}"
+        # A local review reports its post, though lreview never posts it
+        assert summary[slug]["post"] == f"gerrit-post-{slug}.json"
+        assert json.loads((config.results_dir / summary[slug]["post"])
+                          .read_text())["comments"] == REVIEW_SPEC["comments"]
         # worktree cleaned up; repo untouched
         assert not any((tmp_path / "worktrees").glob("kreview_*"))
         assert not (repo / "gerrit-review.json").exists()
@@ -1379,6 +1400,30 @@ class TestUpdateSummary:
         summary = json.loads((tmp_path / "summary.json").read_text())
         assert summary["702"]["status"] == STATUS_FAILED
         assert summary["702"]["last_posted"]["sha"] == "a" * 40
+
+    def test_local_clean_post_names_the_sha(self, tmp_path):
+        from lreview.gerrit import LocalChange
+        from lreview.runner import ReviewResult
+        sha = "c" * 40
+        change = LocalChange(ref_name="HEAD", sha=sha, subject="s")
+        update_summary(tmp_path, [ReviewResult(change, STATUS_CLEAN)])
+        entry = json.loads((tmp_path / "summary.json").read_text())[
+            change.slug]
+        assert entry["post"] == f"gerrit-post-{change.slug}.json"
+        assert json.loads((tmp_path / entry["post"]).read_text()) == {
+            "message": "Looks good: the review found no issues in "
+                       f"{sha[:12]}.",
+            "comments": {}}
+
+    def test_failed_rereview_drops_the_post(self, tmp_path):
+        update_summary(tmp_path, [self._result(704, "a" * 40,
+                                               status=STATUS_CLEAN)])
+        summary = json.loads((tmp_path / "summary.json").read_text())
+        assert summary["704"]["post"] == "gerrit-post-704_ps2.json"
+        update_summary(tmp_path, [self._result(704, "a" * 40,
+                                               status=STATUS_FAILED)])
+        summary = json.loads((tmp_path / "summary.json").read_text())
+        assert "post" not in summary["704"]
 
     def test_corrupt_summary_backed_up_not_wiped(self, tmp_path, capsys):
         (tmp_path / "summary.json").write_text("{truncated")
