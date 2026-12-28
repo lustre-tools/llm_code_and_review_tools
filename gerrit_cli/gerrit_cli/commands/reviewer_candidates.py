@@ -660,8 +660,8 @@ def summary_row(entry, rank=None):
 def summary_data(data, on_change):
     """The --summary payload, a few hundred bytes to a couple of KB:
     eligible people in the tool's order (the order field), one line each;
-    held people with their reasons; who is on the change; excluded names
-    grouped by reason; and the MAINTAINERS people with where they stand.
+    held people with their reasons, those --limit cut only as names grouped
+    by reason; who is on the change; excluded names grouped by reason; and the MAINTAINERS people with where they stand.
     No order_rule, files, factors or per-field objects
     (fb-2f3a44bece9a, fb-ecb01caf8cc3, fb-50327d70bed9 and others)."""
     out = {key: data[key] for key in (
@@ -676,10 +676,15 @@ def summary_data(data, on_change):
     out["eligible"] = [summary_row(c, i) for i, c in enumerate(eligible, 1)]
     held = [summary_row(c) for c in candidates
             if c.get("hold") and not c.get("on_change")]
-    held += [f"{h.get('name')} <{h.get('email') or ''}> (cut by --limit): "
-             + "; ".join(h.get("hold") or [])
-             for h in data.get("held_omitted") or []]
     out["held"] = held
+    # The held people --limit cut can be dozens: names under each reason,
+    # not a line each (fb-9809a751e198).
+    omitted = {}
+    for h in data.get("held_omitted") or []:
+        reason = re.sub(r"\d+", "N", "; ".join(h.get("hold") or []) or "held")
+        omitted.setdefault(reason, []).append(h.get("name"))
+    if omitted:
+        out["held_omitted"] = omitted
     out["on_change"] = [f"{name} {role}" for name, _email, role in on_change]
     excluded = {}
     for e in data["excluded"]:

@@ -730,8 +730,8 @@ inactive, maintainer, no_account, master:author or master:reviewer,
 port:N,...). On a port, master_change is "NUMBER BRANCH STATUS" and
 ports is one line per other port, "NUMBER PROJECT BRANCH STATUS: name(+V),
 name", with the vote of each reviewer who voted. held is one line per held person not on
-the change, ending in ": " and the hold reasons; held_omitted people are
-marked "(cut by --limit)". on_change is "name ROLE", excluded is {reason:
+the change, ending in ": " and the hold reasons; held_omitted, those
+--limit cut, is {reason: [names]} with the numbers in a reason as N. on_change is "name ROLE", excluded is {reason:
 [names]}, and maintainers is "name R|M where", where being eligible:N,
 held, on_change:ROLE, excluded:REASON or not_listed. order_rule, files and
 factors are left out. It wins over --compact and --table.

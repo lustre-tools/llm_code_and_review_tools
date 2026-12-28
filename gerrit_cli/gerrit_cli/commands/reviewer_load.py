@@ -102,6 +102,15 @@ def find_account(client, candidate):
                  if normalize_name(a.get("name", "")) == normalize_name(name)]
         if len(exact) == 1 and exact[0].get("_account_id"):
             return exact[0]
+        # An account named with the parts run together, in either order (Di
+        # Wang: "wangdi", fb-41c4fdb656de).
+        parts = normalize_name(name).split()
+        joined = {"".join(parts), "".join(reversed(parts))}
+        run_on = [a for a in found
+                  if normalize_name(a.get("name", "")) in joined]
+        if (not exact and len(parts) > 1 and len(run_on) == 1
+                and run_on[0].get("_account_id")):
+            return run_on[0]
     # Last, by the username an old history email suggests (its local part):
     # an @whamcloud.com address often survives as the Gerrit username though
     # the registered email has moved on (Alex Zhuravlev: bzzz@whamcloud.com ->

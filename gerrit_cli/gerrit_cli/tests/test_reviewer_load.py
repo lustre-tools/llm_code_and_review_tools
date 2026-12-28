@@ -65,6 +65,23 @@ def test_account_by_alias_email_then_by_exact_name():
     assert resolve_account(client, {"name": "Nobody", "email": ""}) is None
 
 
+def test_account_named_with_the_parts_run_together():
+    # Di Wang's account is named "wangdi"; Gerrit's name search finds it.
+    class Client(LoadClient):
+        def search_accounts(self, name=None, email=None, username=None,
+                            limit=10):
+            return [] if email or username else self.accounts
+
+    who = {"name": "Di Wang", "email": "ddiwang@google.com"}
+    wangdi = {"_account_id": 803, "name": "wangdi", "email": "d@example.com"}
+    assert resolve_account(Client([wangdi], {}), who) == 803
+    # Two such accounts, or only a longer name: nobody.
+    other = {"_account_id": 9, "name": "diwang", "email": "w@example.com"}
+    assert resolve_account(Client([wangdi, other], {}), who) is None
+    longer = {"_account_id": 10, "name": "wangdingle", "email": "l@example.com"}
+    assert resolve_account(Client([longer], {}), who) is None
+
+
 def test_account_by_username_from_an_old_email_local_part():
     # Alex Zhuravlev: the history has bzzz@whamcloud.com, not a registered
     # email, and his Gerrit name does not match the history's; the username
@@ -513,7 +530,10 @@ def test_summary_of_thirty_people_fits_in_about_two_kb():
             "excluded": [{"name": "Maloo", "reason": "bot"},
                          {"name": "Owner", "reason": "owner"}],
             "held_omitted": [{"name": "Gate Keeper", "email": "g@x",
-                              "hold": ["on nearly every commit"]}],
+                              "hold": ["on nearly every commit"]}]
+            + [{"name": f"Busy {i}", "email": f"b{i}@x",
+                "hold": [f"{i} asks already waiting on them"]}
+               for i in range(10, 60)],
             "maintainers": [{"name": "Person 03", "role": "R", "rank": 4},
                             {"name": "Person 25", "role": "M", "rank": 26},
                             {"name": "Old Hand", "role": "R", "rank": None}]}
@@ -521,14 +541,19 @@ def test_summary_of_thirty_people_fits_in_about_two_kb():
     assert [r.split(" ")[2] for r in out["eligible"]] == [
         f"{i:02d}" for i in range(20)]
     assert out["eligible"][0].startswith("1 Person 00 <p0@example.com> #1000 ")
-    assert len(out["held"]) == 11
-    assert out["held"][-1] == ("Gate Keeper <g@x> (cut by --limit): "
-                               "on nearly every commit")
+    # Those --limit cut are names under a reason, not a line each.
+    assert len(out["held"]) == 10
+    assert out["held_omitted"] == {
+        "on nearly every commit": ["Gate Keeper"],
+        "N asks already waiting on them": [f"Busy {i}" for i in range(10, 60)]}
     assert out["maintainers"] == ["Person 03 R eligible:4",
                                   "Person 25 M held", "Old Hand R not_listed"]
     assert out["excluded"] == {"bot": ["Maloo"], "owner": ["Owner"]}
     assert out["on_change"] == ["Rev Iewer REVIEWER"]
     # About 120 bytes a person: ~1.2 KB at the default --limit 10.
+    # The 51 that --limit cut add their names, under 20 bytes each.
+    omitted = len(json.dumps(out.pop("held_omitted")))
+    assert omitted < 1000
     assert len(json.dumps(out)) < 4000
     assert len(json.dumps(out)) < len(json.dumps(data)) / 5
 
