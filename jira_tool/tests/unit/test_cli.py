@@ -2751,6 +2751,31 @@ class TestCLIIssueAssign:
         assert json.loads(put.request.body)["fields"]["assignee"] == {"name": "jdoe"}
 
 
+class TestCreateComponent:
+    """create --component."""
+
+    @responses.activate
+    @pytest.mark.parametrize("argv,sent", [
+        (["--component", "Core Lustre, tests"],
+         [{"name": "Core Lustre"}, {"name": "tests"}]),
+        ([], None),
+    ])
+    def test_create_sends_the_components(self, runner, mock_env, argv, sent):
+        responses.add(
+            responses.POST, "https://jira.example.com/rest/api/2/issue",
+            json={"key": "PROJ-9", "id": "9", "self": "x"}, status=201,
+        )
+        result = runner.invoke(main, [
+            "--envelope", "create", "--project", "PROJ", "--type", "Bug",
+            "--summary", "crash", *argv,
+        ])
+        assert result.exit_code == 0, result.output
+        fields = json.loads(responses.calls[0].request.body)["fields"]
+        assert fields.get("components") == sent
+        shown = json.loads(result.output)["data"].get("components")
+        assert shown == (None if sent is None else [c["name"] for c in sent])
+
+
 class TestAffectsVersion:
     """create --affects-version and the set/remove-affects-version commands."""
 

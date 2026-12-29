@@ -429,7 +429,7 @@ def get_tool_description() -> ToolDescription:
             Command(
                 name="create",
                 description="Create a new issue",
-                usage="jira create --project <KEY> --type <TYPE> --summary <TEXT> [--labels L1,L2] [--epic EPIC-KEY] [--affects-version V1,V2] [--fix-version V1,V2]",
+                usage="jira create --project <KEY> --type <TYPE> --summary <TEXT> [--labels L1,L2] [--epic EPIC-KEY] [--component C1,C2] [--affects-version V1,V2] [--fix-version V1,V2]",
                 arguments=[
                     Argument(name="--project", description="Project key (e.g., PROJ)", required=True),
                     Argument(name="--type", description="Issue type (e.g., Bug, Task)", required=True),
@@ -437,6 +437,7 @@ def get_tool_description() -> ToolDescription:
                     Argument(name="--description", description="Issue description"),
                     Argument(name="--labels", description="Comma-separated labels to set on the new issue"),
                     Argument(name="--epic", description="Epic issue key to add this issue to (e.g., PROJ-100). Custom field ID configurable via epic_link_field in ~/.jira-tool.json (default: customfield_10092)"),
+                    Argument(name="--component", description="Comma-separated component names, as 'jira components <PROJECT>' lists them. Some projects require one on a new issue"),
                     Argument(name="--affects-version", description="Comma-separated affects versions: the release(s) the problem was seen on. Names as 'jira versions <PROJECT>' lists them"),
                     Argument(name="--fix-version", description="Comma-separated fix versions"),
                 ],
@@ -446,7 +447,7 @@ def get_tool_description() -> ToolDescription:
                     'jira create --project PROJ --type Task --summary "Sub-feature" --epic PROJ-100',
                     'jira create --project LU --type Bug --summary "sanity test_1: crash" --affects-version "Lustre 2.17.0"',
                 ],
-                output_fields=["key", "id", "self", "labels", "epic", "affects_versions", "fix_versions"],
+                output_fields=["key", "id", "self", "labels", "epic", "components", "affects_versions", "fix_versions"],
                 next_actions=["get", "comment", "transition"],
             ),
             Command(
