@@ -649,8 +649,9 @@ on it). Anonymous reads hide emails, so that match is by name.
 paths_without_history names files with no commit in the window (new
 files, or a repo that is not lustre-release; the change's own commit, by
 its Change-Id, does not count): widen --months, or rank the directory
-with --path. When no one is eligible, hint says to retry with --path on
-the code the change exercises. When the window finds fewer than 3 people not on
+with --path. When no one is eligible, or no one eligible has a Gerrit
+account, hint says to retry with --path on the code the change exercises
+or on the files' directories, which it names. When the window finds fewer than 3 people not on
 the change, it is widened to --widen-to months (36) by itself, and
 widened_from names the window it started from. Picking who to add is still yours: check
 whether a candidate is active.

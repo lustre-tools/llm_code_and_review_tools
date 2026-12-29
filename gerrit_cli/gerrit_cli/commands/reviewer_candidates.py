@@ -36,6 +36,9 @@ _CHANGE_OPTIONS = ["CURRENT_REVISION", "CURRENT_COMMIT", "CURRENT_FILES",
 # With --load or --asked, how many times --limit to weigh before cutting.
 BALANCE_POOL = 3
 
+# load_error on someone whose Gerrit account was not found.
+NO_ACCOUNT = "no unambiguous Gerrit account"
+
 # Fewer people than this not already on the change, and the window is
 # widened to --widen-to months (test files and quiet code often have no
 # history in 12 months).
@@ -785,6 +788,18 @@ def person_report(people, balanced, ranked_all, excluded, limit, weigh):
     return out
 
 
+def parent_dirs(paths, limit=3):
+    """The directories holding ``paths``, for a wider search: at least two
+    levels deep (lustre/quota, not lustre), and not lustre/tests, whose
+    history is everyone's."""
+    dirs = []
+    for path in paths:
+        parent = path.rstrip("/").rpartition("/")[0]
+        if "/" in parent and parent != "lustre/tests" and parent not in dirs:
+            dirs.append(parent)
+    return dirs[:limit]
+
+
 def cmd_reviewer_candidates(args):
     """Rank reviewer candidates for a change's files from git history."""
     command = "reviewer-candidates"
@@ -983,15 +998,27 @@ def cmd_reviewer_candidates(args):
             maintainers, candidates, excluded, on_change,
             data.get("held_omitted") or [])
         hint = None
-        if not data["eligible"]:
+        # fb-6964b228fe50: the one eligible person had no Gerrit account and
+        # everyone else was held; the run searched the directory itself.
+        askable = [c for c in candidates
+                   if not c.get("hold") and not c.get("on_change")
+                   and c.get("load_error") != NO_ACCOUNT]
+        if not askable:
             # fb-e751a4940cb0, fb-c7ec6fc880f6: a change that only adds
             # files (a new test) has no history to rank.
-            hint = ("No eligible reviewer in the history of these files"
+            parents = parent_dirs(paths)
+            hint = (("No eligible reviewer in the history of these files"
+                     if not data["eligible"] else
+                     "Every eligible reviewer in the history of these files "
+                     "has no Gerrit account that could be found")
                     + (" (paths_without_history has the files with none)"
                        if data["paths_without_history"] else "")
                     + ". Retry with --path on the code the change exercises "
-                    "(for a new test, the source it drives), or widen "
-                    "--months.")
+                    "(for a new test, the source it drives)"
+                    + (", on the directory ("
+                       + " ".join(f"--path {d}" for d in parents) + ")"
+                       if parents else "")
+                    + ", or widen --months.")
         if getattr(args, "summary", False):
             data = summary_data(data, on_change)
         elif getattr(args, "table", False):

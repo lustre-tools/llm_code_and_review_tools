@@ -14,9 +14,16 @@ import pytest
 
 from gerrit_cli import cli
 from gerrit_cli.commands.reviewer_candidates import (
-    Identities, cmd_reviewer_candidates, compact_candidate, git_history,
-    mark_senior, table_row,
-    normalize_name, rank_candidates, review_counts,
+    Identities,
+    cmd_reviewer_candidates,
+    compact_candidate,
+    git_history,
+    mark_senior,
+    normalize_name,
+    parent_dirs,
+    rank_candidates,
+    review_counts,
+    table_row,
 )
 
 
@@ -417,6 +424,34 @@ def test_a_new_file_has_no_history_and_the_output_says_to_use_path(
     assert data["eligible"] == []
     assert data["paths_without_history"] == [new]
     assert "--path" in data["hint"]
+
+
+def test_hint_names_the_directory_when_no_one_eligible_has_an_account(
+    monkeypatch, capsys, repo, tmp_path,
+):
+    """fb-6964b228fe50: the only person without a hold had no Gerrit
+    account, so eligible was not empty and no hint was given."""
+    from gerrit_cli.commands import reviewer_load
+    path = "lustre/quota/held.c"
+    _commit(repo, path, ("Old Hand", "old@example.com"),
+            "2026-09-01T00:00:00", reviewers=[ANDREAS, JIAN])
+    asked = tmp_path / "asks.json"
+    asked.write_text(json.dumps({"by": "test", "people": [
+        {"name": n, "email": e, "asked": 20, "answered": 5, "pending": 10,
+         "asked_14d": 10} for n, e in (ANDREAS, JIAN)]}))
+    monkeypatch.setattr(reviewer_load, "find_account",
+                        lambda client, c: None)
+    code, data = _run(monkeypatch, capsys, repo, url=None, paths=[path],
+                      load=True, asked=str(asked))
+    assert code == 0
+    assert data["eligible"] == ["Old Hand"]
+    assert "--path lustre/quota)" in data["hint"]
+
+
+def test_parent_dirs_are_specific_enough_to_search():
+    assert parent_dirs(["lustre/quota/a.c", "lustre/quota/b.c",
+                        "lustre/tests/sanity.sh", "lustre/Makefile.in",
+                        "README"]) == ["lustre/quota"]
 
 
 def test_no_hint_when_someone_is_eligible(monkeypatch, capsys, repo):
