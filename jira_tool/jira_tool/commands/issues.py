@@ -127,6 +127,8 @@ def register(main):
     @click.option("--description", help="Issue description")
     @click.option("--labels", help="Comma-separated labels to set on the new issue")
     @click.option("--epic", help="Epic issue key (e.g., PROJ-100) to add this issue to")
+    @click.option("--component", "components",
+                  help="Comma-separated component names")
     @click.option("--affects-version", "affects_versions",
                   help="Comma-separated affects versions (the release(s) the problem was seen on)")
     @click.option("--fix-version", "fix_versions",
@@ -135,7 +137,7 @@ def register(main):
     def issue_create(
         ctx: click.Context, project: str, issue_type: str, summary: str,
         description: str | None, labels: str | None, epic: str | None,
-        affects_versions: str | None, fix_versions: str | None,
+        components: str | None, affects_versions: str | None, fix_versions: str | None,
     ) -> None:
         """
         Create a new issue.
@@ -143,6 +145,7 @@ def register(main):
         Requires --project, --type, and --summary options.
         Use --labels to set labels at creation time.
         Use --epic to add the issue to an epic.
+        Use --component for a project that requires one on a new issue.
         Use --affects-version for the release(s) the problem was seen on.
         """
         command = "create"
@@ -154,6 +157,9 @@ def register(main):
             fields: dict[str, Any] = {}
             if labels:
                 fields["labels"] = [l.strip() for l in labels.split(",")]
+            comps = _split(components)
+            if comps:
+                fields["components"] = [{"name": c} for c in comps]
             affects = _split(affects_versions)
             if affects:
                 fields["versions"] = [{"name": v} for v in affects]
@@ -187,6 +193,8 @@ def register(main):
                 create_data["labels"] = fields["labels"]
             if epic:
                 create_data["epic"] = extract_issue_key(epic)
+            if comps:
+                create_data["components"] = comps
             if affects:
                 create_data["affects_versions"] = affects
             if fixes:
