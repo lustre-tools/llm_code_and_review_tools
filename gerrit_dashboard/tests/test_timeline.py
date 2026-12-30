@@ -374,13 +374,13 @@ class TestFeed:
     def test_a_fixed_failure_is_no_longer_news(self, tmp_path):
         h = History(tmp_path)
         h.update_board("me", account_id=ME, read_upto="2026-12-20 00:00:00")
-        t1 = time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(time.time() - 7200))
-        t2 = time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(time.time() - 60))
+        # fixed times: two hours before now can be yesterday, on another card
+        t1, t2 = "2026-12-21 10:00:00", "2026-12-21 12:00:00"
         c = change(owner=MYSELF, messages=[
             msg("a", t1, MALOO, "Patch Set 2: Verified-1\n\nFailed enforced test x on y", ps=2),
             msg("b", t2, MALOO, "Patch Set 2: Verified+1\n\nPassed", ps=2)])
         _ingest(h, c)
-        feed = build_feed(h, "me", ME, view="date")
+        feed = build_feed(h, "me", ME, view="date", before="2026-12-22")
         cards = [c for d in feed["days"] for c in d["cards"]]
         assert feed["unread_count"] == 0                     # nothing is news any more
         items = cards[0]["items"]
@@ -392,7 +392,7 @@ class TestFeed:
         and your own actions included, not only the news."""
         h = History(tmp_path)
         h.update_board("me", account_id=ME, read_upto="2026-12-20 00:00:00")
-        t = [time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(time.time() - s)) for s in (300, 200, 100)]
+        t = [f"2026-12-21 12:0{m}:00" for m in (0, 1, 2)]
         jenkins = {"_account_id": 60, "name": "jenkins", "username": "jenkins"}
         c = change(owner=MYSELF, messages=[
             msg("u", t[0], MYSELF, "Uploaded patch set 3: Patch Set 2 was rebased.",
@@ -400,7 +400,8 @@ class TestFeed:
             msg("j", t[1], jenkins, "Patch Set 3: Verified+1\n\nBuild Successful", ps=3),
             msg("a", t[2], ALICE, "Patch Set 3:\n\nLooks fine to me.", ps=3)])
         _ingest(h, c)
-        card = [c for d in build_feed(h, "me", ME, view="date")["days"] for c in d["cards"]][0]
+        feed = build_feed(h, "me", ME, view="date", before="2026-12-22")
+        card = [c for d in feed["days"] for c in d["cards"]][0]
         parts = [(p["who"], p["text"], [v["short"] for v in p["votes"]]) for p in card["summary"]["parts"]]
         assert ("jenkins", "", ["+1"]) in parts and ("You", "rebased (patch set 3)", []) in parts
 
