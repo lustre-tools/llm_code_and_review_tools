@@ -595,6 +595,42 @@ def test_manual_snapshot_and_tag_promotion_without_second_bump(scheduled, tmp_pa
         release.plan("1.1.0")
 
 
+def test_major_step_after_a_snapshot_took_the_changes(scheduled, tmp_path, monkeypatch):
+    publish, remote, gh = scheduled
+    update_main("alpha", "remove a flag")
+    build(tmp_path, monkeypatch)
+    subprocess.run(publish, check=True)
+    assert release.projects("HEAD")[Path("alpha/pyproject.toml")]["version"] == "0.8.0"
+    with pytest.raises(ValueError, match="no changes to release in beta"):
+        release.plan("1.0.0", {"beta": release.MAJOR})
+
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "workflow_dispatch")
+    monkeypatch.setenv("INPUT_STEPS", "alpha:major")
+    notes = build(tmp_path, monkeypatch)
+    assert "Release v1.0.0" in notes and "alpha 1.0.0" in notes and "alpha 0.8.0" in notes
+    assert notes.count("remove a flag") == 1 and "beta" not in notes
+    gh.write_text('#!/bin/sh\n[ "$2" = create ] && [ "$3" = v1.0.0 ]\n')
+    subprocess.run(publish, check=True)
+    assert release.projects("v1.0.0")[Path("alpha/pyproject.toml")]["version"] == "1.0.0"
+    assert "## 1.0.0 - " in Path("alpha/CHANGELOG.md").read_text()
+    # Published: the next release has nothing left to raise.
+    with pytest.raises(ValueError, match="no changes to release in alpha"):
+        release.plan("2.0.0", {"alpha": release.MAJOR})
+
+
+def test_a_snapshot_with_a_major_step_is_not_raised_twice(scheduled, tmp_path, monkeypatch):
+    publish, _, _ = scheduled
+    update_main("alpha", "remove a flag")
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "workflow_dispatch")
+    monkeypatch.setenv("INPUT_PUBLISH", "false")
+    monkeypatch.setenv("INPUT_STEPS", "alpha:major")
+    assert "alpha 1.0.0" in build(tmp_path, monkeypatch)
+    subprocess.run(publish, check=True)
+    with pytest.raises(ValueError, match="no changes to release in alpha"):
+        release.plan("2.0.0", {"alpha": release.MAJOR})
+    assert "alpha 1.0.0" in release.plan("1.0.0", {})[1]
+
+
 def test_dispatch_rejects_non_main_and_invalid_steps(workflow, monkeypatch):
     for ref, steps, message in [("refs/heads/topic", "", "on main"),
                                 ("refs/heads/main", "alpha:minor", "PACKAGE:major")]:

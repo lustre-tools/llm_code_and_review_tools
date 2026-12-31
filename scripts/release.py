@@ -227,6 +227,18 @@ def snapshot_notes(ref: str) -> list[str]:
     return notes
 
 
+def late_major(path: Path, current: str, before: dict[Path, dict]) -> list[str]:
+    """The note for a major step whose changes a snapshot already took.
+
+    *before* is the tree the oldest pending snapshot started from. Empty if
+    no snapshot moved the package, or one already gave it a major step.
+    """
+    released = before[path]["version"] if path in before else current
+    if released == current or numbers(released)[0] != numbers(current)[0]:
+        return []
+    return [f"- Major version for the changes since {released}, listed below."]
+
+
 def plan(version: str, steps: dict[str, int] | None = None, *,
          snapshot: bool = False, day: date | None = None) -> tuple[dict[Path, str], str]:
     """Version from the last commit. Public notes also include pending snapshots."""
@@ -234,7 +246,8 @@ def plan(version: str, steps: dict[str, int] | None = None, *,
     releases = history()
     last = releases[0] if releases else None
     previous = last.ref if last else None
-    pending = last is not None and last.snapshot and not snapshot
+    snapshots = [item for item in releases if item.snapshot]
+    pending = bool(snapshots) and not snapshot
     if last and (target < numbers(last.version) or (version == last.version and not pending)):
         raise ValueError(f"v{version} must be newer than v{last.version}")
     if steps is None:
@@ -247,6 +260,7 @@ def plan(version: str, steps: dict[str, int] | None = None, *,
     day = day or datetime.now(timezone.utc).date()
     unused = set(steps)
     old = projects(previous) if previous else {}
+    before = projects(f"{snapshots[-1].ref}^") if snapshots and steps else {}
     edits = {}
     notes = []
     for path, project in projects("HEAD").items():
@@ -258,6 +272,8 @@ def plan(version: str, steps: dict[str, int] | None = None, *,
             if old[path]["version"] != current:
                 raise ValueError(f"{path} version changed outside a release")
             entries = changes(path.parent, previous)
+            if not entries and name in steps:
+                entries = late_major(path, current, before)
             if not entries:
                 continue
             new = increment(current, steps.get(name, MINOR))
@@ -289,9 +305,8 @@ def plan(version: str, steps: dict[str, int] | None = None, *,
     if pending:
         if edits and version == last.version:
             raise ValueError(f"new package changes require a version newer than v{last.version}")
-        for item in releases:
-            if item.snapshot:
-                notes.extend(snapshot_notes(item.ref))
+        for item in snapshots:
+            notes.extend(snapshot_notes(item.ref))
     if not notes:
         raise NoChanges("no packages changed since the previous release")
     return edits, "\n\n".join(notes)

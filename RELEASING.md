@@ -95,6 +95,12 @@ gets a second version bump or changelog entry. With new package changes
 the bundle version must advance. Public notes include the changes from
 every snapshot since the previous public release, plus any new changes.
 
+A major step can still be named after a snapshot took the changes:
+`make release STEPS="lreview:major"` moves lreview from the snapshot's
+`0.8.0` to `1.0.0`, even if nothing in it changed since. Its changelog
+gets a short `1.0.0` section that points to the ones below. A tool that a
+pending snapshot already gave a major step does not get a second one.
+
 ## Package versions and changelogs
 
 The first release starts every existing tool at `0.7.0`. This keeps
@@ -150,8 +156,8 @@ Release 2.0.0
 lreview: major
 ```
 
-A name that is not a package changed since the previous release stops
-the release. A request tag must be annotated (`git tag -a`).
+A name that is not a package changed since the previous public release
+stops the release. A request tag must be annotated (`git tag -a`).
 
 Merge commits are omitted from the notes. When the net diff of a package is
 empty, its version and changelog stay unchanged. A public release needs
