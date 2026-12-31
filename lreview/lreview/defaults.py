@@ -30,8 +30,9 @@ NO_DEFAULT_LENS_AGENTS = ("cursor",)
 
 # agy lens reviews unless --effort or --lens-model: neon at high with
 # lenses on the review's model took 28 minutes on a 16-line commit.
+# Helium succeeds Hydrogen, which ran the lenses on the quick bench.
 AGY_LENS_EFFORT = "medium"
-AGY_LENS_MODEL = "flash"
+AGY_LENS_MODEL = "gemini-helium"
 
 # Placeholder <model> is replaced with the model that ran the review.
 DEFAULT_PREFIX = "[AI review - <model>]"
