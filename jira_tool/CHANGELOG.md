@@ -1,5 +1,10 @@
 # jira-tool changelog
 
+## 0.8.0 - 2026-12-31
+
+- jira: set components on create ([#90](https://github.com/lustre-tools/llm_code_and_review_tools/pull/90))
+- jira: set affects versions on create and on an issue ([#83](https://github.com/lustre-tools/llm_code_and_review_tools/pull/83))
+
 ## 0.7.0 - 2026-12-21
 
 - First tagged release. LLM-agent-focused CLI tool for JIRA REST API

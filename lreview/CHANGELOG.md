@@ -1,5 +1,11 @@
 # lreview changelog
 
+## 0.8.0 - 2026-12-31
+
+- lreview: keep an agy lens review's token count when the resumed run fails ([#88](https://github.com/lustre-tools/llm_code_and_review_tools/pull/88))
+- lreview: run agy lenses externally via --conversation resume ([#88](https://github.com/lustre-tools/llm_code_and_review_tools/pull/88))
+- lreview: the reviewer decides how many lens reviewers a change needs ([#89](https://github.com/lustre-tools/llm_code_and_review_tools/pull/89))
+
 ## 0.7.0 - 2026-12-21
 
 - First tagged release. Run deep AI patch reviews on Gerrit changes and GitHub pull requests

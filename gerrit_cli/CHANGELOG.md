@@ -1,5 +1,13 @@
 # gerrit-cli changelog
 
+## 0.8.0 - 2026-12-31
+
+- gerrit reviewer-candidates: hint names the directory to search (628c1df4b1cb)
+- gerrit reviewers: name held people once, match run-together names (1065213af567)
+- gerrit reviewer-candidates: widen the window when everyone is held (5c68d8972d35)
+- gerrit reviewer-candidates: work on a merge change (26686c02b765)
+- gerrit: reviewer-candidates --person reports a named reviewer's hold (c0b4ba73bbba)
+
 ## 0.7.0 - 2026-12-21
 
 - First tagged release. Gerrit CLI for code review, comment management, and patch workflows
