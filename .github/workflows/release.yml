@@ -3,6 +3,24 @@ name: Release
 on:
   push:
     tags: ['release/[0-9]+.[0-9]+.[0-9]+']
+  schedule:
+    - cron: '17 6 * * *'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Bundle version (X.Y.Z, blank for automatic)
+        type: string
+      steps:
+        description: 'Major steps, e.g. lreview:major jira-tool:major'
+        type: string
+      publish:
+        description: Tag and publish a GitHub Release
+        type: boolean
+        default: true
+      dry_run:
+        description: Preview versions and release notes only
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -11,57 +29,54 @@ concurrency:
   group: release-main
   cancel-in-progress: false
 
+env:
+  RELEASE_INTERVAL_DAYS: ${{ vars.RELEASE_INTERVAL_DAYS }}
+  INPUT_VERSION: ${{ inputs.version }}
+  INPUT_STEPS: ${{ inputs.steps }}
+  INPUT_PUBLISH: ${{ github.event.inputs.publish }}
+  INPUT_DRY_RUN: ${{ github.event.inputs.dry_run }}
+
 jobs:
   build:
-    if: github.event.created && !github.event.deleted
+    if: >-
+      (github.event_name == 'push' && github.event.created && !github.event.deleted) ||
+      (github.ref == 'refs/heads/main' &&
+        (github.event_name == 'workflow_dispatch' ||
+         (github.event_name == 'schedule' && vars.RELEASE_INTERVAL_DAYS != '' && vars.RELEASE_INTERVAL_DAYS != '0')))
     runs-on: ubuntu-latest
     timeout-minutes: 30
     outputs:
       tree: ${{ steps.prepare.outputs.tree }}
+      version: ${{ steps.prepare.outputs.version }}
+      day: ${{ steps.prepare.outputs.day }}
+      snapshot: ${{ steps.prepare.outputs.snapshot }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
-      - name: Require the request to be on main
-        run: |
-          if [[ "$(git rev-parse "$GITHUB_REF^{commit}")" != "$(git rev-parse HEAD)" ]]; then
-            echo "::error::The request tag moved after the push."
-            exit 1
-          fi
-          if ! git merge-base --is-ancestor HEAD origin/main; then
-            echo "::error::The requested commit is outside main."
-            exit 1
-          fi
-          if ! git show-ref --verify --quiet "refs/tags/v${GITHUB_REF_NAME#release/}" &&
-              [[ "$(git rev-parse HEAD)" != "$(git rev-parse origin/main)" ]]; then
-            echo "::error::main advanced. Request a fresh release on its current tip."
-            exit 1
-          fi
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.11'
       - name: Prepare versions and changelogs
         id: prepare
-        run: |
-          # The request tag's message names the version steps: fetch the
-          # annotated tag itself, whatever checkout made of it.
-          git fetch -q --no-tags --force origin "+refs/tags/$GITHUB_REF_NAME:refs/tags/$GITHUB_REF_NAME"
-          mkdir dist
-          python scripts/release.py "${GITHUB_REF_NAME#release/}" --prepare > dist/notes.md
-          git add -- */pyproject.toml */CHANGELOG.md
-          echo "tree=$(git write-tree)" >> "$GITHUB_OUTPUT"
-      - run: python -m pip install 'setuptools>=77' wheel packaging tomli-w pytest responses
+        run: python scripts/release_ci.py
       - name: Build the release wheel and check every installed command
+        if: steps.prepare.outputs.version != ''
+        env:
+          VERSION: ${{ steps.prepare.outputs.version }}
         run: |
-          version=${GITHUB_REF_NAME#release/}
-          python scripts/release_wheel.py "$version"
+          python -m pip install 'setuptools>=77' wheel packaging tomli-w pytest responses
+          python scripts/release_wheel.py "$VERSION"
           python -m pip install dist/*.whl
           python -m pip check
-          python scripts/release_wheel.py "$version" --verify
+          python scripts/release_wheel.py "$VERSION" --verify
           (cd dist && sha256sum *.whl versions.json > SHA256SUMS)
       - run: make unit-test PYTHON=python
+        if: steps.prepare.outputs.version != ''
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.prepare.outputs.version != ''
         with:
           name: release
           path: dist/
@@ -70,6 +85,7 @@ jobs:
 
   publish:
     needs: build
+    if: needs.build.outputs.version != '' && !inputs.dry_run
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -77,6 +93,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.sha }}
           fetch-depth: 0
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -89,7 +106,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TREE: ${{ needs.build.outputs.tree }}
+          RELEASE_VERSION: ${{ needs.build.outputs.version }}
+          RELEASE_DAY: ${{ needs.build.outputs.day }}
+          RELEASE_SNAPSHOT: ${{ needs.build.outputs.snapshot }}
         run: |
           (cd dist && sha256sum --check SHA256SUMS)
-          git fetch -q --no-tags --force origin "+refs/tags/$GITHUB_REF_NAME:refs/tags/$GITHUB_REF_NAME"
           bash scripts/publish_release.sh
