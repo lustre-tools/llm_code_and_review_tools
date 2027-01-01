@@ -423,13 +423,26 @@ def change_context(client, change_number):
         "project": change.get("project"),
         "branch": change.get("branch"),
         "subject": change.get("subject"),
-        "owner": {"name": owner.get("name", ""), "email": owner.get("email", "")},
+        "owner": {"name": owner.get("name", ""), "email": owner.get("email", ""),
+                  "account_id": owner_id},
         "commit_author": author,
     }
     if from_parents:
         summary["paths_from"] = "merge parents"
     message = (revision.get("commit") or {}).get("message") or ""
     return files, exclude, on_change, summary, message
+
+
+def drop_owner(found, excluded, owner_id):
+    """Move the people in found whose Gerrit account owns the change to
+    excluded, in place.  fb-7fb73e331f67, fb-494b4ff2f3ab: Di Wang's commits
+    say "wangdi" with an email his account does not show, so neither name
+    nor email matched the owner; only the account looked up later does."""
+    if owner_id is None:
+        return
+    excluded += [dict(c, reason="owner") for c in found
+                 if c.get("account_id") == owner_id]
+    found[:] = [c for c in found if c.get("account_id") != owner_id]
 
 
 def compact_candidate(entry):
@@ -891,8 +904,11 @@ def cmd_reviewer_candidates(args):
                 return not may_widen or free >= WIDEN_BELOW
             kept, dropped, unchecked = reviewer_load.filter_by_domain(
                 client, candidates, domains, done, accounts)
-            return commits, kept, excluded + dropped, unchecked
+            excluded = excluded + dropped
+            drop_owner(kept, excluded, owner_id)
+            return commits, kept, excluded, unchecked
 
+        owner_id = (data.get("owner") or {}).get("account_id")
         months = args.months
         widen_to = getattr(args, "widen_to", 36) or 0
         commits, candidates, excluded, unchecked = ranked(
@@ -919,11 +935,13 @@ def cmd_reviewer_candidates(args):
 
         def balanced(found):
             """The pool of ``found``, weighed, held people last."""
-            found = found[:pool] if pool > 0 else found
+            weighed = found[:pool] if pool > 0 else list(found)
             if load:
-                reviewer_load.add_gerrit_load(client, found)
+                reviewer_load.add_gerrit_load(client, weighed)
+                drop_owner(found, excluded, owner_id)
+                drop_owner(weighed, [], owner_id)
             return reviewer_load.balance(
-                found, asked, guess_gatekeeper=not gatekeepers,
+                weighed, asked, guess_gatekeeper=not gatekeepers,
                 maintainers=maintainers)
 
         ranked_all = candidates

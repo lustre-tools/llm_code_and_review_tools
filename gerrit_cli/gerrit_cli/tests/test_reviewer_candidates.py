@@ -296,6 +296,37 @@ def test_limit_applies_after_holds_and_the_order_is_stated(
     assert data["held_omitted"][0]["hold"] == ["10 asks already waiting on them"]
 
 
+@pytest.mark.parametrize("how", [{"load": True},
+                                 {"email_domain": ["example.com"]}])
+def test_the_owner_is_left_out_by_account_too(monkeypatch, capsys, repo, how):
+    """fb-7fb73e331f67, fb-494b4ff2f3ab: "wangdi <diwa@nvidia.com>" in the
+    history is the owner "Di Wang", known only by the Gerrit account."""
+    class Client(FakeClient):
+        def get_change(self, change_number, options=None):
+            change = super().get_change(change_number, options)
+            change["owner"] = {"_account_id": 803, "name": "Di Wang"}
+            return change
+
+        def search_accounts(self, name=None, email=None, username=None,
+                            limit=10):
+            known = {"diwa@nvidia.com": 803, "other@example.com": 7}
+            return [{"_account_id": known[email], "email": "x@example.com"}
+                    ] if email in known else []
+
+        def search_all(self, query, max_results=500, page_size=100,
+                       options=None):
+            return [{}]
+
+    _commit(repo, "lustre/llite/file.c", ("wangdi", "diwa@nvidia.com"),
+            "2026-10-01T00:00:00", [("Other One", "other@example.com")])
+    code, data = _run(monkeypatch, capsys, repo, client=Client(), **how)
+    assert code == 0
+    names = [c["name"] for c in data["candidates"]]
+    assert "Other One" in names and "wangdi" not in names
+    assert "wangdi" not in data["eligible"]
+    assert {e["name"]: e["reason"] for e in data["excluded"]}["wangdi"] == "owner"
+
+
 def test_too_few_people_widens_the_window_and_says_so(
     monkeypatch, capsys, repo,
 ):
