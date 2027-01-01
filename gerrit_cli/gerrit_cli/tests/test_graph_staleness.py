@@ -16,6 +16,7 @@ from gerrit_cli.graph.build import (
     _build_main_edges,
     _current_parent_cn,
     _group_cross_edges,
+    _keep_series_lines,
     _make_edge,
     _redirect_inflight_to_recent_merged,
 )
@@ -242,3 +243,80 @@ class TestBreakLateCycles:
         from gerrit_cli.graph.build import _break_late_cycles
         edges = [_make_edge(1, 1, 1, 2, 1, 1), _make_edge(2, 1, 1, 3, 1, 1)]
         assert _break_late_cycles(edges) == 0 and len(edges) == 2
+
+
+class TestKeepSeriesLines:
+    """The series 1 <- 2 <- 3 <- 4 <- 5, then only 3 moves to another
+    parent (9) while 4 and 5 still sit on 3's old patchset."""
+
+    def _ctx(self, *, moved_to=(9, 1), on_current=(), old_parent="NEW",
+             old_group=0):
+        nodes = [
+            _node(1, "NEW", 1), _node(2, old_parent, 1, series_group=old_group),
+            _node(3, "NEW", 2), _node(4, "NEW", 1), _node(5, "NEW", 1),
+            _node(9, "NEW", 1),
+        ] + [_node(cn, "NEW", 1) for cn in on_current]
+        ctps = {f"{n['id']}/{ps}": (n["id"], ps) for n in nodes
+                for ps in range(1, n["current_patchset"] + 1)}
+        parents = {"2/1": "1/1", "3/1": "2/1", "4/1": "3/1", "5/1": "4/1",
+                   "3/2": f"{moved_to[0]}/{moved_to[1]}"}
+        below = "3/2"
+        for cn in on_current:
+            parents[f"{cn}/1"] = below
+            below = f"{cn}/1"
+        raw = [{"cn": n["id"], "parent_commit": "", "ps": 1} for n in nodes]
+        ctx = _ctx(nodes, raw, ctps, parents)
+        _build_main_edges(ctx)
+        return ctx
+
+    @staticmethod
+    def _into(ctx, cn):
+        return {e["from"]: e for e in ctx.edges if e["to"] == cn}
+
+    def test_the_moved_change_stays_in_its_line(self):
+        ctx = self._ctx()
+        assert set(self._into(ctx, 3)) == {9}
+        assert _keep_series_lines(ctx) == 1
+        into = self._into(ctx, 3)
+        assert set(into) == {2, 9}
+        assert into[2]["series"] is True
+        assert (into[2]["parent_patchset"], into[2]["child_patchset"]) == (1, 1)
+        assert into[2]["is_stale"] is True
+        assert "series" not in into[9] and into[9]["is_stale"] is False
+        assert all("series" not in e for e in ctx.edges if e["to"] != 3)
+
+    def test_it_follows_when_as_much_stands_on_the_new_patchset(self):
+        """A series rebased along with it has moved."""
+        ctx = self._ctx(on_current=(6, 7))
+        assert _keep_series_lines(ctx) == 0
+        assert set(self._into(ctx, 3)) == {9}
+
+    def test_it_stays_when_less_stands_on_the_new_patchset(self):
+        ctx = self._ctx(on_current=(6,))
+        assert _keep_series_lines(ctx) == 1
+        assert self._into(ctx, 3)[2]["series"] is True
+
+    def test_a_new_patchset_on_the_same_parent_changes_nothing(self):
+        ctx = self._ctx(moved_to=(2, 1))
+        assert _keep_series_lines(ctx) == 0
+        assert "series" not in self._into(ctx, 3)[2]
+
+    def test_only_an_in_flight_parent_keeps_it(self):
+        for status in ("MERGED", "ABANDONED"):
+            ctx = self._ctx(old_parent=status)
+            assert _keep_series_lines(ctx) == 0
+            assert set(self._into(ctx, 3)) == {9}
+
+    def test_not_across_series_groups(self):
+        assert _keep_series_lines(self._ctx(old_group=1)) == 0
+
+    def test_never_closes_a_cycle(self):
+        """2 moved on top of 3's new patchset: 2 -> 3 would be a loop."""
+        ctx = self._ctx()
+        ctx.nodes[2]["current_patchset"] = 2
+        ctx.commit_to_change_ps["2/2"] = (2, 2)
+        ctx.revision_parents["2/2"] = "3/2"
+        ctx.edges, ctx.seen_edges = [], set()
+        _build_main_edges(ctx)
+        assert set(self._into(ctx, 2)) == {3}
+        assert _keep_series_lines(ctx) == 0

@@ -460,6 +460,11 @@ includes:
   rebased elsewhere (`ps35 (old ps16)` — pure history). Each node is
   drawn with one incoming edge, from the parent it is placed next to:
   the parent of its current patchset when that is in the graph.
+- **A change that moved away alone** stays in its series: when more
+  in-flight changes stand on an old patchset of it than on the current
+  one, it is placed on that patchset's parent (the edge is marked
+  `series`), and the edge from its current parent is drawn too. It
+  follows its current parent once the changes above it are rebased.
 - **Merge changes** (an open or abandoned change whose commit has two
   parents, built only so a change can stand on two series; it never
   lands) are not drawn and count nowhere. The change on one gets an

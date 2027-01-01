@@ -156,6 +156,44 @@ class TestInferredTrunkHookup:
         assert (50, 100) not in _drawn(view)
 
 
+class TestSeriesEdge:
+    """A change that moved to another parent while its series stays on
+    its old patchset (build.py _keep_series_lines)."""
+
+    def _payload(self):
+        line = [100, 101, 102, 103, 104, 105]
+        nodes = [_node(10, "MERGED", submitted="2026-01-01")]
+        nodes += [_node(cn, current_patchset=2 if cn == 102 else 1) for cn in line]
+        nodes += [_node(200), _node(201)]
+        edges = [
+            _edge(10, 100), _edge(100, 101),
+            _edge(201, 102, cps=2, cl=2),
+            {**_edge(101, 102, cps=1, cl=2), "series": True},
+            _edge(102, 103, pps=1, pl=2), _edge(103, 104), _edge(104, 105),
+            _edge(10, 200, inferred=True), _edge(200, 201),
+        ]
+        return line, _payload(10, nodes, edges)
+
+    def test_the_series_is_one_column(self, tmp_path):
+        line, payload = self._payload()
+        for view in _render(payload, tmp_path, "a0m1", "a0m0").values():
+            pos = _pos(view)
+            assert len({pos[cn][0] for cn in line}) == 1
+            assert [pos[b][1] - pos[a][1] for a, b in zip(line, line[1:])] \
+                == [-LEVEL_H] * 5
+            assert pos[201][0] != pos[102][0]
+
+    def test_both_parents_are_drawn(self, tmp_path):
+        _line, payload = self._payload()
+        for view in _render(payload, tmp_path, "a0m1", "a0m0").values():
+            into = {e["from"]: e["label"] for e in view["edges"] if e["to"] == 102}
+            assert into == {101: "ps1 (old ps1)", 201: "ps1"}
+
+    def test_the_series_counts_on_its_own_line_only(self, tmp_path):
+        _line, payload = self._payload()
+        assert _eval(payload, tmp_path, "[countDesc(101), countDesc(201)]") == [4, 0]
+
+
 class TestAnchorBaseChain:
     def _anchor_on_abandoned(self, anchor_ps_on_it: int):
         nodes = [
