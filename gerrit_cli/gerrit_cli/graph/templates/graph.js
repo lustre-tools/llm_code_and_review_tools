@@ -364,10 +364,13 @@ function childrenInGroup(id) {
 
 // A date-inferred trunk hookup only stands in for a parent: when the
 // kid also has a real parent edge that ranks above it, the hookup
-// must not add to the trunk node's descendants or be drawn.
+// must not add to the trunk node's descendants or be drawn. Nor does a
+// kid kept in its series (a `series` edge) bring that series to the
+// parent its current patchset moved to.
 function _inferredStandIn(parentId, kid) {
     const e = edgeMap[parentId + '->' + kid];
-    return !!(e && e.inferred && parentOf[kid] !== parentId);
+    if (!e || parentOf[kid] === parentId) return false;
+    return !!e.inferred || !!edgeMap[parentOf[kid] + '->' + kid].series;
 }
 
 const activeDescCache = {};
@@ -2170,14 +2173,17 @@ function edgeChildMoved(edge) {
         && edge.child_patchset < edge.child_latest;
 }
 
-// Ranks a node's incoming edges, best first: the edge from the
-// node's CURRENT patchset (its real base) before history edges, a
-// real edge before a date-inferred trunk hookup, a current-on-both-
-// sides edge before a NEEDS-REBASE one, then the highest parent
-// patchset. Shared by placement ownership (_ownedByOtherParent), the
-// drawn-edge pick (computeBestVisibleParent) and parentOf, so the
-// three never disagree about a node's parent.
+// Ranks a node's incoming edges, best first: the edge that keeps it in
+// the series still standing on its old patchset (build.py
+// _keep_series_lines), then the edge from the node's CURRENT
+// patchset (its real base) before history edges, a real edge before
+// a date-inferred trunk hookup, a current-on-both-sides edge before
+// a NEEDS-REBASE one, then the highest parent patchset. Shared by
+// placement ownership (_ownedByOtherParent), the drawn-edge pick
+// (computeBestVisibleParent) and parentOf, so the three never
+// disagree about a node's parent.
 function _rankIncoming(a, b) {
+    if (!a.series !== !b.series) return a.series ? -1 : 1;
     const ca = edgeChildMoved(a) ? 1 : 0;
     const cb = edgeChildMoved(b) ? 1 : 0;
     if (ca !== cb) return ca - cb;
@@ -2457,7 +2463,9 @@ function renderGraph(keepView = false) {
         if (nodeMap[edge.to].status === 'MERGED') {
             if (stacks || heldBy[edge.from] !== edge.to) continue;
         } else if (bestParent[edge.to] !== edge.from && !edge.merge) {
-            continue;
+            // a change kept in its series also shows where it moved to
+            const holder = edgeMap[bestParent[edge.to] + '->' + edge.to];
+            if (!holder.series || edgeChildMoved(edge) || edge.inferred) continue;
         }
 
         const isMainEdge = mainChain.has(edge.from) && mainChain.has(edge.to);

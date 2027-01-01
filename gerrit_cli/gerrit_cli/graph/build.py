@@ -2290,6 +2290,97 @@ def _prune_unrelated_merged(ctx: BuildContext) -> tuple[int, int]:
     return len(deleted), structural
 
 
+def _keep_series_lines(ctx: BuildContext) -> int:
+    """Keep a change in the line its series still runs through.
+
+    A node has one edge, from its current patchset's parent. When only
+    that change moved to another parent, everything above it still sits
+    on its old patchset, and following the current one cuts the series
+    in two. When more in-flight changes stand on such an old patchset
+    than on the current one, the edge from the old patchset's parent is
+    added, marked `series`: it places the node, the edge to the current
+    parent stays beside it. Only an in-flight parent of the same group
+    counts. Returns the number of nodes kept."""
+    commit_of = {owner: h for h, owner in ctx.commit_to_change_ps.items()}
+
+    def parent_of(cn: int, ps: int) -> tuple[int, int] | None:
+        return ctx.commit_to_change_ps.get(
+            ctx.revision_parents.get(commit_of.get((cn, ps), ""), ""))
+
+    inflight = {cn: n for cn, n in ctx.nodes.items() if n.get("status") == "NEW"}
+    base = {cn: parent_of(cn, n["current_patchset"]) for cn, n in inflight.items()}
+    kids: dict[int, list[int]] = {}
+    for cn, owner in base.items():
+        if owner and owner[0] in inflight and owner[0] != cn:
+            kids.setdefault(owner[0], []).append(cn)
+
+    def standing_on(cn: int) -> int:
+        seen = {cn}
+        stack = [cn]
+        while stack:
+            for k in kids.get(stack.pop(), ()):
+                if k not in seen:
+                    seen.add(k)
+                    stack.append(k)
+        return len(seen)
+
+    adj: dict[int, set[int]] = {}
+    by_pair: dict[tuple[int, int], dict[str, Any]] = {}
+    for e in ctx.edges:
+        adj.setdefault(e["from"], set()).add(e["to"])
+        by_pair[(e["from"], e["to"])] = e
+
+    def reachable(src: int, dst: int) -> bool:
+        seen = {src}
+        stack = [src]
+        while stack:
+            u = stack.pop()
+            if u == dst:
+                return True
+            new = adj.get(u, set()) - seen
+            seen |= new
+            stack.extend(new)
+        return False
+
+    kept = 0
+    for cn in sorted(kids):
+        node = inflight[cn]
+        latest = node["current_patchset"]
+        current = base[cn][0] if base[cn] else None
+        # in-flight changes above, per parent of the patchset they sit on
+        above: dict[int | None, int] = {}
+        line: dict[int, tuple[int, int]] = {}  # parent -> (its ps, our ps)
+        for k in kids[cn]:
+            ps = base[k][1]
+            owner = parent_of(cn, ps) if ps != latest else base[cn]
+            if owner is None and ps != latest:
+                continue  # that patchset's parent is not known
+            pcn = owner[0] if owner else None
+            above[pcn] = above.get(pcn, 0) + standing_on(k)
+            if owner and (pcn not in line or ps > line[pcn][1]):
+                line[pcn] = (owner[1], ps)
+        if not above:
+            continue
+        best = max(above, key=lambda p: (above[p], p == current, p or 0))
+        if best == current or best not in inflight or best == cn:
+            continue
+        if (inflight[best].get("series_group") or 0) != (node.get("series_group") or 0):
+            continue
+        if reachable(cn, best):
+            continue
+        edge = by_pair.get((best, cn))
+        if edge is None:
+            pps, cps = line[best]
+            edge = _make_edge(best, pps, inflight[best]["current_patchset"],
+                              cn, cps, latest)
+            ctx.edges.append(edge)
+            ctx.seen_edges.add((best, cn))
+            adj.setdefault(best, set()).add(cn)
+        edge["series"] = True
+        kept += 1
+    return kept
+
+
 def _break_late_cycles(edges: list[dict[str, Any]]) -> int:
     """Remove edges that lie ON a cycle, one per cycle found, until the
     edge list is acyclic. Returns the number removed.
@@ -2541,6 +2632,9 @@ def _assemble_payload(ctx: BuildContext) -> dict[str, Any]:
     # it, and running after avoids any risk of the two phases
     # picking competing targets for the same node.
     _hook_orphan_main_chains(ctx, merged_trunk)
+    kept = _keep_series_lines(ctx)
+    if kept and ctx.logger is not None:
+        ctx.logger.note(f"{kept} moved change(s) kept in the series still on their old patchset")
     late_cycles = _break_late_cycles(ctx.edges)
     if late_cycles and ctx.logger is not None:
         ctx.logger.note(f"{late_cycles} late cycle edge(s) removed")
